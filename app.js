@@ -158,7 +158,32 @@ function render() {
     ctx.fillRect(x0 + 0.3, y, bw, bh);
   }
 
+  drawCrosshair();
   updateRangeLabel(unit);
+}
+
+// Vertical guide + caret marking the exact point a click would open.
+function drawCrosshair() {
+  if (hoverX == null) return;
+  const x = Math.round(hoverX) + 0.5;
+  ctx.save();
+  ctx.strokeStyle = "rgba(110, 168, 255, 0.55)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  ctx.moveTo(x, plot.y);
+  ctx.lineTo(x, plot.y + plot.h);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // Caret at the baseline pointing up to where you'll land.
+  ctx.fillStyle = "#6ea8ff";
+  ctx.beginPath();
+  ctx.moveTo(x, plot.y + plot.h - 7);
+  ctx.lineTo(x - 5, plot.y + plot.h);
+  ctx.lineTo(x + 5, plot.y + plot.h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
 }
 
 function drawGrid(maxCount, unit) {
@@ -252,6 +277,7 @@ function pad2(n) { return String(n).padStart(2, "0"); }
 // Buckets are rebuilt every frame, so the hovered one is tracked by its
 // start time (stable across renders) rather than object identity.
 let hoverStart = null;
+let hoverX = null; // raw cursor x within the plot; drives the crosshair
 
 function bucketAtX(x) {
   const t = xToTime(x);
@@ -261,6 +287,13 @@ function bucketAtX(x) {
   return null;
 }
 
+// The message a click at this x would open the reader on.
+function landingIndexAtX(x) {
+  let idx = lowerBound(state.timestamps, xToTime(x));
+  if (idx >= state.messages.length) idx = state.messages.length - 1;
+  return idx;
+}
+
 canvas.addEventListener("mousemove", (e) => {
   if (dragging) return;
   const rect = canvas.getBoundingClientRect();
@@ -268,14 +301,27 @@ canvas.addEventListener("mousemove", (e) => {
   const y = e.clientY - rect.top;
   const inPlot = x >= plot.x && x <= plot.x + plot.w;
   const b = inPlot ? bucketAtX(x) : null;
-  const ns = b ? b.start : null;
-  if (ns !== hoverStart) { hoverStart = ns; render(); }
 
-  if (b && b.count > 0) {
+  hoverStart = b ? b.start : null;
+  hoverX = inPlot ? x : null;
+  render(); // redraw every move so the crosshair tracks the cursor
+
+  if (inPlot && state.messages.length) {
+    const m = state.messages[landingIndexAtX(x)];
+    let html = "";
+    if (b && b.count > 0) {
+      html =
+        `<div class="tt-count">${b.count.toLocaleString()} messages</div>` +
+        `<div class="tt-date">${bucketLabel(b)}</div>`;
+    } else {
+      html = `<div class="tt-date">no messages here</div>`;
+    }
+    html +=
+      `<div class="tt-jump">↘ opens at ${fmtDateTime(m.ts)}<br>` +
+      `<span class="tt-sender">${escapeHtml(m.sender)}:</span> ` +
+      `${escapeHtml(truncate(m.text, 42))}</div>`;
     tooltip.hidden = false;
-    tooltip.innerHTML =
-      `<div class="tt-count">${b.count.toLocaleString()} messages</div>` +
-      `<div class="tt-date">${bucketLabel(b)}</div>`;
+    tooltip.innerHTML = html;
     tooltip.style.left = `${x}px`;
     tooltip.style.top = `${y - 12}px`;
   } else {
@@ -285,8 +331,21 @@ canvas.addEventListener("mousemove", (e) => {
 
 canvas.addEventListener("mouseleave", () => {
   tooltip.hidden = true;
-  if (hoverStart !== null) { hoverStart = null; render(); }
+  if (hoverStart !== null || hoverX !== null) {
+    hoverStart = null;
+    hoverX = null;
+    render();
+  }
 });
+
+function truncate(s, n) {
+  const one = String(s).replace(/\s+/g, " ").trim();
+  return one.length > n ? one.slice(0, n - 1) + "…" : one || "(no text)";
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
 
 function bucketLabel(b) {
   const unit = currentUnit();
@@ -323,6 +382,8 @@ canvas.addEventListener("mousedown", (e) => {
   downT = xToTime(downX);
   dragging = true;
   moved = 0;
+  tooltip.hidden = true;
+  hoverX = null; // hide the crosshair while panning
 });
 
 window.addEventListener("mousemove", (e) => {
