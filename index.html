@@ -33,6 +33,11 @@
         <button id="resetZoom" title="Fit all">Fit</button>
       </div>
 
+      <button id="colorToggle" class="toggle" aria-pressed="false"
+              title="Segment bars by message author">
+        <span class="swatch"></span> Color by author
+      </button>
+
       <div class="spacer"></div>
 
       <button id="loadSample" class="ghost">Load sample data</button>
@@ -46,6 +51,7 @@
   <main id="main">
     <section class="timeline-wrap">
       <div id="rangeLabel" class="range-label"></div>
+      <div id="legend" class="legend" hidden></div>
       <canvas id="timeline"></canvas>
       <div id="tooltip" class="tooltip" hidden></div>
       <div id="hint" class="hint">

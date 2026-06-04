@@ -10,12 +10,24 @@ const state = {
   messages: [],      // normalized, sorted ascending by ts: {ts, sender, text, raw}
   timestamps: [],    // parallel sorted array of ts (numbers) for binary search
   senders: [],       // unique sender names, in first-seen order
+  senderTs: new Map(),// sender -> sorted ts array, for per-author bucket counts
   meName: null,      // sender treated as "me" (right-aligned)
   title: "Messages",
   full: { start: 0, end: 0 },   // full data extent (ms)
   view: { start: 0, end: 0 },   // visible window (ms)
   granularity: "auto",
+  colorByAuthor: false,         // segment bars into per-author color slices
 };
+
+/* Distinct, reasonably colorblind-friendly palette for authors. */
+const PALETTE = [
+  "#4c8dff", "#e0843b", "#43b581", "#c061cb",
+  "#e0b53b", "#3bc7e0", "#e0607a", "#8a8fff",
+];
+function colorForSender(sender) {
+  const i = state.senders.indexOf(sender);
+  return PALETTE[(i < 0 ? 0 : i) % PALETTE.length];
+}
 
 /* DOM refs */
 const $ = (id) => document.getElementById(id);
@@ -33,6 +45,7 @@ const PAD = { left: 44, right: 18, top: 28, bottom: 30 };
 /* Current frame's drawn buckets, kept for hit-testing. */
 let drawnBuckets = [];
 let plot = { x: 0, y: 0, w: 0, h: 0 };
+let viewMax = 1; // max bucket count in the current frame (bar-height scale)
 
 /* ============================================================
  * Data loading
@@ -46,8 +59,13 @@ function loadData(raw) {
 
   // Unique senders (first-seen order) + pick a default "me".
   const seen = new Map();
-  for (const m of msgs) if (!seen.has(m.sender)) seen.set(m.sender, seen.size);
+  const senderTs = new Map();
+  for (const m of msgs) {
+    if (!seen.has(m.sender)) { seen.set(m.sender, seen.size); senderTs.set(m.sender, []); }
+    senderTs.get(m.sender).push(m.ts); // msgs is sorted, so each list stays sorted
+  }
   state.senders = [...seen.keys()];
+  state.senderTs = senderTs;
   state.meName = guessMe(state.senders);
 
   state.full.start = msgs[0].ts;
@@ -56,6 +74,7 @@ function loadData(raw) {
 
   $("dropzone").classList.add("hidden");
   closeReader();
+  updateLegend();
   render();
 }
 
@@ -76,6 +95,14 @@ function countInRange(startMs, endMs) {
   const a = state.timestamps;
   return lowerBound(a, endMs) - lowerBound(a, startMs);
 }
+
+function senderCountInRange(sender, startMs, endMs) {
+  const a = state.senderTs.get(sender);
+  if (!a) return 0;
+  return lowerBound(a, endMs) - lowerBound(a, startMs);
+}
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function currentUnit() {
   const span = state.view.end - state.view.start;
@@ -141,48 +168,78 @@ function render() {
   let maxCount = 0;
   for (const b of buckets) if (b.count > maxCount) maxCount = b.count;
   maxCount = Math.max(1, maxCount);
+  viewMax = maxCount;
 
   drawGrid(maxCount, unit);
   drawAxis(unit);
 
   // Bars
   const span = state.view.end - state.view.start;
+  const baseline = plot.y + plot.h;
   for (const b of buckets) {
     if (b.count === 0) continue;
     const x0 = plot.x + ((b.start - state.view.start) / span) * plot.w;
     const x1 = plot.x + ((b.end - state.view.start) / span) * plot.w;
     const bw = Math.max(1, x1 - x0 - 0.6);
-    const bh = (b.count / maxCount) * plot.h;
-    const y = plot.y + plot.h - bh;
-    ctx.fillStyle = b.start === hoverStart ? "#6ea8ff" : "#3b6fd4";
-    ctx.fillRect(x0 + 0.3, y, bw, bh);
+    const bx = x0 + 0.3;
+    const hovered = b.start === hoverStart;
+
+    if (state.colorByAuthor) {
+      // Stack one slice per author from the baseline up.
+      let yCursor = baseline;
+      for (const s of state.senders) {
+        const c = senderCountInRange(s, b.start, b.end);
+        if (!c) continue;
+        const segH = (c / maxCount) * plot.h;
+        yCursor -= segH;
+        ctx.fillStyle = colorForSender(s);
+        ctx.fillRect(bx, yCursor, bw, segH);
+      }
+      if (hovered) {
+        ctx.strokeStyle = "#e6edf3";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx - 0.5, plot.y + plot.h - (b.count / maxCount) * plot.h - 0.5, bw + 1, (b.count / maxCount) * plot.h + 1);
+      }
+    } else {
+      const bh = (b.count / maxCount) * plot.h;
+      ctx.fillStyle = hovered ? "#6ea8ff" : "#3b6fd4";
+      ctx.fillRect(bx, baseline - bh, bw, bh);
+    }
   }
 
   drawCrosshair();
   updateRangeLabel(unit);
 }
 
-// Vertical guide + caret marking the exact point a click would open.
+// Vertical guide + a dot marking the scrub position on the hovered bar.
+// The dot's height reflects which message within the time unit a click opens
+// (clamped to the bar, so cursor-above-bar sits at the top = earliest).
 function drawCrosshair() {
   if (hoverX == null) return;
   const x = Math.round(hoverX) + 0.5;
+  const baseline = plot.y + plot.h;
   ctx.save();
   ctx.strokeStyle = "rgba(110, 168, 255, 0.55)";
   ctx.lineWidth = 1;
   ctx.setLineDash([4, 3]);
   ctx.beginPath();
   ctx.moveTo(x, plot.y);
-  ctx.lineTo(x, plot.y + plot.h);
+  ctx.lineTo(x, baseline);
   ctx.stroke();
   ctx.setLineDash([]);
-  // Caret at the baseline pointing up to where you'll land.
-  ctx.fillStyle = "#6ea8ff";
-  ctx.beginPath();
-  ctx.moveTo(x, plot.y + plot.h - 7);
-  ctx.lineTo(x - 5, plot.y + plot.h);
-  ctx.lineTo(x + 5, plot.y + plot.h);
-  ctx.closePath();
-  ctx.fill();
+
+  const b = hoverStart != null ? drawnBuckets.find((d) => d.start === hoverStart) : null;
+  if (b && b.count > 0 && hoverY != null) {
+    const barTop = baseline - (b.count / viewMax) * plot.h;
+    const cy = clamp(hoverY, barTop, baseline);
+    ctx.beginPath();
+    ctx.arc(x, cy, 4.5, 0, 2 * Math.PI);
+    ctx.fillStyle = "#dce9ff";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#0e1116";
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -278,6 +335,7 @@ function pad2(n) { return String(n).padStart(2, "0"); }
 // start time (stable across renders) rather than object identity.
 let hoverStart = null;
 let hoverX = null; // raw cursor x within the plot; drives the crosshair
+let hoverY = null; // raw cursor y; selects the message within the bucket
 
 function bucketAtX(x) {
   const t = xToTime(x);
@@ -287,11 +345,28 @@ function bucketAtX(x) {
   return null;
 }
 
-// The message a click at this x would open the reader on.
-function landingIndexAtX(x) {
-  let idx = lowerBound(state.timestamps, xToTime(x));
-  if (idx >= state.messages.length) idx = state.messages.length - 1;
-  return idx;
+// The message a click at (x, y) would open the reader on.
+//
+// x selects the time-unit bucket. Within that bucket, the cursor's vertical
+// position is scaled by the *bar height* (not the full y-axis): at the
+// baseline you land on the latest message of the unit, at the bar's top the
+// earliest. Above the bar it clamps to the earliest message of that unit.
+function landingIndex(x, y) {
+  const b = bucketAtX(x);
+  const len = state.messages.length;
+  if (!b) {
+    // In a gap between bars: fall back to the nearest message by time.
+    return clamp(lowerBound(state.timestamps, xToTime(x)), 0, len - 1);
+  }
+  const lo = lowerBound(state.timestamps, b.start);
+  const hi = lowerBound(state.timestamps, b.end);
+  const count = hi - lo;
+  if (count <= 0) return clamp(lo, 0, len - 1);
+
+  const baseline = plot.y + plot.h;
+  const barTop = baseline - (b.count / viewMax) * plot.h;
+  const f = clamp((y - barTop) / (baseline - barTop), 0, 1); // 0 = top, 1 = baseline
+  return lo + Math.round(f * (count - 1));
 }
 
 canvas.addEventListener("mousemove", (e) => {
@@ -304,10 +379,11 @@ canvas.addEventListener("mousemove", (e) => {
 
   hoverStart = b ? b.start : null;
   hoverX = inPlot ? x : null;
+  hoverY = inPlot ? y : null;
   render(); // redraw every move so the crosshair tracks the cursor
 
   if (inPlot && state.messages.length) {
-    const m = state.messages[landingIndexAtX(x)];
+    const m = state.messages[landingIndex(x, y)];
     let html = "";
     if (b && b.count > 0) {
       html =
@@ -331,6 +407,7 @@ canvas.addEventListener("mouseleave", () => {
   if (hoverStart !== null || hoverX !== null) {
     hoverStart = null;
     hoverX = null;
+    hoverY = null;
     render();
   }
 });
@@ -372,6 +449,7 @@ canvas.addEventListener("mousedown", (e) => {
   moved = 0;
   tooltip.hidden = true;
   hoverX = null; // hide the crosshair while panning
+  hoverY = null;
 });
 
 window.addEventListener("mousemove", (e) => {
@@ -400,7 +478,8 @@ window.addEventListener("mouseup", (e) => {
     // Treat as a click.
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    if (x >= plot.x && x <= plot.x + plot.w) openReaderAt(xToTime(x));
+    const y = e.clientY - rect.top;
+    if (x >= plot.x && x <= plot.x + plot.w) openReaderAtIndex(landingIndex(x, y));
   }
 });
 
@@ -457,10 +536,9 @@ const readerBody = $("readerBody");
 const CHUNK = 40;
 const r = { lo: 0, hi: 0, target: 0 };
 
-function openReaderAt(ts) {
+function openReaderAtIndex(idx) {
   if (state.messages.length === 0) return;
-  let idx = lowerBound(state.timestamps, ts);
-  if (idx >= state.messages.length) idx = state.messages.length - 1;
+  idx = clamp(idx, 0, state.messages.length - 1);
   r.target = idx;
   r.lo = Math.max(0, idx - CHUNK);
   r.hi = Math.min(state.messages.length, idx + CHUNK);
@@ -576,6 +654,37 @@ $("zoomOut").addEventListener("click", () => {
   zoomAround((state.view.start + state.view.end) / 2, 1.4);
 });
 $("resetZoom").addEventListener("click", () => { fitAll(); render(); });
+
+const colorToggle = $("colorToggle");
+colorToggle.addEventListener("click", () => {
+  state.colorByAuthor = !state.colorByAuthor;
+  colorToggle.classList.toggle("active", state.colorByAuthor);
+  colorToggle.setAttribute("aria-pressed", String(state.colorByAuthor));
+  updateLegend();
+  render();
+});
+
+function updateLegend() {
+  const legend = $("legend");
+  if (!state.colorByAuthor || state.senders.length === 0) {
+    legend.hidden = true;
+    legend.replaceChildren();
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const s of state.senders) {
+    const item = document.createElement("span");
+    item.className = "legend-item";
+    const dot = document.createElement("span");
+    dot.className = "legend-dot";
+    dot.style.background = colorForSender(s);
+    item.appendChild(dot);
+    item.appendChild(document.createTextNode(s));
+    frag.appendChild(item);
+  }
+  legend.replaceChildren(frag);
+  legend.hidden = false;
+}
 
 function readFile(file) {
   const reader = new FileReader();
