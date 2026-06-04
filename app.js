@@ -296,7 +296,22 @@ function bucketLabel(b) {
     const d = new Date(b.start);
     return `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
   }
+  if (unit === "week") return fmtRange(b.start, b.end); // span several days
   return fmtDate(b.start);
+}
+
+// Inclusive date range "Mar 1–7, 2021" for buckets that cover several days.
+// end is exclusive (next bucket's start), so the last day is end - 1ms.
+function fmtRange(startMs, endMsExclusive) {
+  const a = new Date(startMs);
+  const b = new Date(endMsExclusive - 1);
+  if (a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth()) {
+    return `${MONTHS[a.getMonth()]} ${a.getDate()}–${b.getDate()}, ${a.getFullYear()}`;
+  }
+  if (a.getFullYear() === b.getFullYear()) {
+    return `${MONTHS[a.getMonth()]} ${a.getDate()} – ${MONTHS[b.getMonth()]} ${b.getDate()}, ${a.getFullYear()}`;
+  }
+  return `${fmtDate(startMs)} – ${fmtDate(endMsExclusive - 1)}`;
 }
 
 /* --- Click to open reader (suppressed if it was a drag) --- */
