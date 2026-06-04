@@ -223,10 +223,35 @@ button.primary:hover { background: #3f7df0; }
 .dz-note code { background: var(--bg); padding: 1px 5px; border-radius: 4px; }
 
 /* ---------- Responsive / mobile (vertical timeline) ---------- */
+.topbar { position: relative; }
+.menu-btn { display: none; font-size: 20px; line-height: 1; padding: 4px 11px; }
+
 @media (max-width: 760px) {
-  .topbar { flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; }
-  .controls { flex-wrap: wrap; gap: 8px; }
+  .topbar { padding: 8px 12px; }
+  .menu-btn { display: inline-flex; margin-left: auto; }
+
+  /* Collapse the controls into a dropdown panel under the bar. */
+  .controls {
+    position: absolute; top: 100%; left: 0; right: 0;
+    flex-direction: column; align-items: stretch;
+    gap: 10px; padding: 12px;
+    background: var(--bg-elev);
+    border-bottom: 1px solid var(--line);
+    box-shadow: var(--shadow);
+    display: none; z-index: 12;
+  }
+  .topbar.menu-open .controls { display: flex; }
   .controls .spacer { display: none; }
+  .controls > .gran,
+  .controls > .zoom-buttons,
+  .controls > .toggle,
+  .controls > select,
+  .controls > button,
+  .controls > .file-btn { width: 100%; }
+  .gran { justify-content: space-between; }
+  .zoom-buttons button { flex: 1; }
+  .file-btn { justify-content: center; }
+
   .hint { display: none; }            /* scroll/drag wording doesn't fit touch */
   #timeline { cursor: default; }
 }

@@ -13,6 +13,8 @@
       <h1>DM Explorer</h1>
     </div>
 
+    <button id="menuToggle" class="menu-btn" aria-label="Menu" aria-expanded="false">≡</button>
+
     <div class="controls">
       <label class="gran">
         Granularity
@@ -33,13 +35,13 @@
         <button id="resetZoom" title="Fit all">Fit</button>
       </div>
 
-      <button id="colorToggle" class="toggle" aria-pressed="false"
+      <button id="colorToggle" class="toggle active" aria-pressed="true"
               title="Segment bars by message author">
         <span class="swatch"></span> Color by author
       </button>
-      <select id="colorMode" class="hidden" title="Author coloring style">
-        <option value="stacked" selected>Stacked</option>
-        <option value="dominant">Dominant over time</option>
+      <select id="colorMode" title="Author coloring style">
+        <option value="stacked">Stacked</option>
+        <option value="dominant" selected>Dominant over time</option>
       </select>
 
       <div class="spacer"></div>

@@ -21,7 +21,9 @@ JSON export.
 - **Timeline** — a histogram of how many messages were sent per time unit.
 - **Responsive / mobile** — on narrow or portrait viewports the timeline
   rotates so time runs down the screen; one-finger drag pans, two-finger pinch
-  zooms, and a tap opens the reader — all vertical, natural gestures.
+  zooms, and a tap opens the reader — all vertical, natural gestures. The
+  toolbar collapses behind a menu button, and the reader can be dismissed by
+  swiping it to the right.
 - **Zoom & pan** — scroll to zoom in/out, drag to pan. Granularity adapts
   automatically (year → month → week → day → hour → minute), or pin a level
   with the dropdown.
@@ -29,9 +31,9 @@ JSON export.
   vertical position within the bar picks where in that time unit you land
   (top/above the bar = earliest message, baseline = latest); a crosshair and
   dot preview the exact spot. Scroll up/down to read continuously.
-- **Color by author** — toggle to color bars by sender, with a legend. Two
-  styles: *Stacked* (each bar split into per-author count slices) or *Dominant
-  over time* (the bar is filled with ~1px rows, each covering an equal share of
+- **Color by author** — on by default, with a legend. Two styles: *Dominant
+  over time* (the default) or *Stacked* (each bar split into per-author count
+  slices). *Dominant over time* (the bar is filled with ~1px rows, each covering an equal share of
   the unit's messages in chronological order, colored by that group's dominant
   author — top = earliest, bottom = latest). Splitting by message share keeps
   the bar fully filled regardless of how clustered the messages are.

@@ -16,8 +16,8 @@ const state = {
   full: { start: 0, end: 0 },   // full data extent (ms)
   view: { start: 0, end: 0 },   // visible window (ms)
   granularity: "auto",
-  colorByAuthor: false,         // segment bars into per-author color slices
-  colorMode: "stacked",         // "stacked" | "dominant" (plurality author)
+  colorByAuthor: true,          // segment bars into per-author color slices
+  colorMode: "dominant",        // "stacked" | "dominant" (per-author barcode)
   vertical: false,              // mobile/portrait: time runs down the Y axis
 };
 
@@ -753,6 +753,37 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeReader();
 });
 
+/* Swipe the reader to the right to dismiss it (touch). */
+let swStartX = 0, swStartY = 0, swiping = false, swDX = 0;
+reader.addEventListener("touchstart", (e) => {
+  if (e.touches.length !== 1) return;
+  swStartX = e.touches[0].clientX;
+  swStartY = e.touches[0].clientY;
+  swiping = true;
+  swDX = 0;
+}, { passive: true });
+reader.addEventListener("touchmove", (e) => {
+  if (!swiping) return;
+  const dx = e.touches[0].clientX - swStartX;
+  const dy = e.touches[0].clientY - swStartY;
+  if (swDX === 0 && Math.abs(dy) > Math.abs(dx)) { swiping = false; return; } // vertical scroll
+  if (dx > 0) {
+    if (swDX === 0) reader.style.transition = "none"; // first horizontal move
+    swDX = dx;
+    reader.style.transform = `translateX(${dx}px)`;
+    e.preventDefault(); // claim the horizontal gesture
+  }
+}, { passive: false });
+reader.addEventListener("touchend", () => {
+  swiping = false;
+  if (swDX > 0) {
+    reader.style.transition = "";
+    reader.style.transform = "";
+    if (swDX > 80) closeReader();
+    swDX = 0;
+  }
+});
+
 function senderColorClass(sender) {
   return sender === state.meName ? "me" : "them";
 }
@@ -847,17 +878,37 @@ $("resetZoom").addEventListener("click", () => { fitAll(); render(); });
 
 const colorToggle = $("colorToggle");
 const colorMode = $("colorMode");
-colorToggle.addEventListener("click", () => {
-  state.colorByAuthor = !state.colorByAuthor;
+function syncColorUI() {
   colorToggle.classList.toggle("active", state.colorByAuthor);
   colorToggle.setAttribute("aria-pressed", String(state.colorByAuthor));
   colorMode.classList.toggle("hidden", !state.colorByAuthor);
+  colorMode.value = state.colorMode;
+}
+colorToggle.addEventListener("click", () => {
+  state.colorByAuthor = !state.colorByAuthor;
+  syncColorUI();
   updateLegend();
   render();
 });
 colorMode.addEventListener("change", (e) => {
   state.colorMode = e.target.value;
   render();
+});
+syncColorUI();
+
+/* Mobile: collapse the toolbar controls behind a menu button. */
+const topbar = document.querySelector(".topbar");
+const menuToggle = $("menuToggle");
+menuToggle.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const open = topbar.classList.toggle("menu-open");
+  menuToggle.setAttribute("aria-expanded", String(open));
+});
+document.addEventListener("click", (e) => {
+  if (topbar.classList.contains("menu-open") && !topbar.contains(e.target)) {
+    topbar.classList.remove("menu-open");
+    menuToggle.setAttribute("aria-expanded", "false");
+  }
 });
 
 function updateLegend() {
