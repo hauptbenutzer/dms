@@ -517,7 +517,7 @@ function readFile(file) {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      loadData(JSON.parse(reader.result));
+      loadData(parseInput(reader.result, file.name));
     } catch (err) {
       alert("Could not load file: " + err.message);
     }

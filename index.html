@@ -37,8 +37,8 @@
 
       <button id="loadSample" class="ghost">Load sample data</button>
       <label class="file-btn">
-        Open JSON
-        <input type="file" id="fileInput" accept=".json,application/json" hidden />
+        Open file
+        <input type="file" id="fileInput" accept=".json,.txt,application/json,text/plain" hidden />
       </label>
     </div>
   </header>
@@ -75,24 +75,31 @@
       <p class="dz-or">— or —</p>
       <button id="dzSample" class="primary">Explore sample data</button>
       <details class="dz-format">
-        <summary>Expected format</summary>
+        <summary>Supported formats</summary>
+        <p class="dz-note"><strong>Plain text</strong> — messages separated by a
+          line of <code>+</code>, each starting with a
+          <code>YYYY/MM/DD HH:MM Sender</code> header:</p>
+        <pre>+++++++++++++++++++++++++++++++++++++++
+2011/10/12 17:23 Yasmin Gül
+Hey,
+du kriegst noch Geld von mir :)</pre>
+        <p class="dz-note"><strong>JSON</strong> — an object with a
+          <code>messages</code> array (or a bare array):</p>
         <pre>{
   "conversation": { "name": "Chat with Sam" },
   "messages": [
     { "timestamp": "2021-03-04T19:22:10Z",
-      "sender": "Sam",
-      "text": "hey, you up?" },
+      "sender": "Sam", "text": "hey, you up?" },
     { "timestamp": 1614885730000,
-      "sender": "Me",
-      "text": "yeah what's up" }
+      "sender": "Me", "text": "yeah what's up" }
   ]
 }</pre>
         <p class="dz-note">
-          Flexible: a bare array of messages also works, and the
-          loader accepts common field aliases
+          The JSON loader accepts common field aliases
           (<code>time/date/ts</code>, <code>from/author/sender_name</code>,
-          <code>content/message/body</code>). Timestamps may be ISO strings,
-          or epoch seconds/milliseconds.
+          <code>content/message/body</code>) and ISO or epoch
+          seconds/milliseconds timestamps. The format is detected
+          automatically.
         </p>
       </details>
     </div>

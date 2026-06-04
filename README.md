@@ -25,7 +25,30 @@ JSON export.
 - **Read the stream** — click any bar to open the message reader at that exact
   moment. Scroll up/down to read earlier/later messages continuously.
 
-## Data format
+## Data formats
+
+The format is detected automatically from the file. Two are supported.
+
+### Plain text (`.txt`)
+
+Messages separated by a line of `+` characters. The first line of each block is
+a header `YYYY/MM/DD HH:MM[:SS] Sender Name`; everything after it (until the
+next separator) is the message body, which may span multiple lines:
+
+```
++++++++++++++++++++++++++++++++++++++++
+2011/10/12 17:23 Yasmin Gül
+Hey,
+du kriegst noch Geld von mir :)
++++++++++++++++++++++++++++++++++++++++
+2011/10/12 18:05 Me
+kein stress :)
+```
+
+Timestamps are interpreted in your local timezone. Sender names may contain
+spaces and non-ASCII characters.
+
+### JSON
 
 Drop in a JSON file shaped like this:
 

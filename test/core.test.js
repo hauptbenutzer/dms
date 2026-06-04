@@ -130,6 +130,78 @@ test("lowerBound: range counting", () => {
   assert.strictEqual(count, 5);
 });
 
+/* ---------- parseChatText ---------- */
+const SAMPLE_TXT = [
+  "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++",
+  "2011/10/12 17:23 Yasmin Gül",
+  "Hey,",
+  "du kriegst noch Geld von mir :)",
+  "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++",
+  "2011/10/12 18:05 Me",
+  "kein stress :)",
+].join("\n");
+
+test("parseChatText: parses delimited blocks with multi-line bodies", () => {
+  const { messages } = core.parseChatText(SAMPLE_TXT);
+  assert.strictEqual(messages.length, 2);
+  assert.strictEqual(messages[0].sender, "Yasmin Gül");
+  assert.strictEqual(messages[0].text, "Hey,\ndu kriegst noch Geld von mir :)");
+  assert.strictEqual(messages[1].sender, "Me");
+  assert.strictEqual(messages[0].timestamp, new Date(2011, 9, 12, 17, 23, 0).getTime());
+});
+
+test("parseChatText: handles a leading delimiter and trailing blank lines", () => {
+  const txt = "+++\n2020/01/02 09:00 A\nhi\n\n";
+  const { messages } = core.parseChatText(txt);
+  assert.strictEqual(messages.length, 1);
+  assert.strictEqual(messages[0].text, "hi");
+});
+
+test("parseChatText: accepts optional seconds in the header", () => {
+  const { messages } = core.parseChatText("+++\n2020/01/02 09:00:30 A\nyo");
+  assert.strictEqual(messages[0].timestamp, new Date(2020, 0, 2, 9, 0, 30).getTime());
+});
+
+test("parseChatText: empty body is allowed", () => {
+  const { messages } = core.parseChatText("+++\n2020/01/02 09:00 A\n+++\n2020/01/02 09:01 B\nyo");
+  assert.strictEqual(messages.length, 2);
+  assert.strictEqual(messages[0].text, "");
+});
+
+test("parseChatText: throws on text with no valid headers", () => {
+  assert.throws(() => core.parseChatText("just some notes\nno headers here"));
+});
+
+test("parseChatText → normalize: flows through end to end", () => {
+  const { msgs } = core.normalize(core.parseChatText(SAMPLE_TXT));
+  assert.strictEqual(msgs.length, 2);
+  assert.ok(msgs[0].ts < msgs[1].ts);
+  assert.strictEqual(msgs[0].sender, "Yasmin Gül");
+});
+
+/* ---------- parseInput (format auto-detection) ---------- */
+test("parseInput: detects JSON by content", () => {
+  const raw = core.parseInput('{"messages":[{"timestamp":1614816000,"sender":"X","text":"hi"}]}');
+  assert.strictEqual(raw.messages.length, 1);
+});
+
+test("parseInput: detects JSON array", () => {
+  const raw = core.parseInput('[{"ts":1614816000,"from":"X","body":"hi"}]');
+  assert.ok(Array.isArray(raw));
+});
+
+test("parseInput: detects plain-text chat", () => {
+  const raw = core.parseInput(SAMPLE_TXT, "yasmin.txt");
+  assert.strictEqual(raw.messages.length, 2);
+  assert.strictEqual(raw.messages[0].sender, "Yasmin Gül");
+});
+
+test("parseInput: .json filename with text content still parses as text fallback", () => {
+  // Defensive: a misnamed file shouldn't hard-fail if it's clearly the text format.
+  const raw = core.parseInput(SAMPLE_TXT, "weird.json");
+  assert.strictEqual(raw.messages.length, 2);
+});
+
 /* ---------- generateSample ---------- */
 test("generateSample: deterministic, plausible, normalizes cleanly", () => {
   const a = core.generateSample();

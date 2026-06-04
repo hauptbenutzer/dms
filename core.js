@@ -73,6 +73,71 @@
     return { msgs, title };
   }
 
+  /* ----------------------------------------------------------
+   * Plain-text chat parser.
+   * Messages are separated by a line of '+' characters; the first
+   * line of each block is a header "YYYY/MM/DD HH:MM[:SS] Sender Name"
+   * and everything after it (until the next delimiter) is the body:
+   *
+   *   +++++++++++++++++++++++++++++++++++++++
+   *   2011/10/12 17:23 Yasmin Gül
+   *   Hey,
+   *   du kriegst noch Geld von mir :)
+   * ---------------------------------------------------------- */
+  const TEXT_DELIM = /^\++\s*$/;            // a line of only '+'
+  const TEXT_HEADER =
+    /^(\d{4})\/(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s+(.+?)\s*$/;
+
+  function parseChatText(text) {
+    const lines = text.replace(/^﻿/, "").split(/\r?\n/);
+
+    // Split into blocks separated by delimiter lines.
+    const blocks = [];
+    let cur = [];
+    for (const l of lines) {
+      if (TEXT_DELIM.test(l)) {
+        if (cur.length) blocks.push(cur);
+        cur = [];
+      } else {
+        cur.push(l);
+      }
+    }
+    if (cur.length) blocks.push(cur);
+
+    const messages = [];
+    for (const block of blocks) {
+      let k = 0;
+      while (k < block.length && block[k].trim() === "") k++; // skip leading blanks
+      if (k >= block.length) continue;
+      const m = TEXT_HEADER.exec(block[k]);
+      if (!m) continue; // not a message block (e.g. preamble)
+      const ts = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], m[6] ? +m[6] : 0).getTime();
+      const body = block.slice(k + 1).join("\n").replace(/\s+$/, "");
+      messages.push({ timestamp: ts, sender: m[7], text: body });
+    }
+    if (messages.length === 0) {
+      throw new Error("No messages found. Expected '+++' separators with a 'YYYY/MM/DD HH:MM Sender' header.");
+    }
+    return { messages };
+  }
+
+  // Auto-detect format from filename/content, returning a raw object
+  // that normalize() understands. JSON or the plain-text chat format.
+  function parseInput(text, filename = "") {
+    const trimmed = text.replace(/^﻿/, "").trimStart();
+    const looksJson =
+      /\.json$/i.test(filename) || trimmed[0] === "{" || trimmed[0] === "[";
+    if (looksJson) {
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        // Fall through to the text parser only if it isn't clearly JSON.
+        if (trimmed[0] === "{" || trimmed[0] === "[") throw e;
+      }
+    }
+    return parseChatText(text);
+  }
+
   function floorTo(ms, unit) {
     const d = new Date(ms);
     switch (unit) {
@@ -176,7 +241,7 @@
   }
 
   return {
-    UNITS, parseTs, pick, normalize, floorTo, addUnit,
-    chooseUnit, lowerBound, generateSample,
+    UNITS, parseTs, pick, normalize, parseChatText, parseInput,
+    floorTo, addUnit, chooseUnit, lowerBound, generateSample,
   };
 });
