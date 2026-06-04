@@ -215,5 +215,50 @@ test("generateSample: deterministic, plausible, normalizes cleanly", () => {
   assert.deepStrictEqual([...senders].sort(), ["Me", "Sam"]);
 });
 
+/* ---------- projection geometry ---------- */
+const PLOT = { x: 50, y: 20, w: 400, h: 300 };
+const SPAN = 1000;
+
+test("makeGeom: horizontal maps time→x, value up from bottom", () => {
+  const g = core.makeGeom(false, PLOT, SPAN);
+  assert.strictEqual(g.tStart, PLOT.x);
+  assert.strictEqual(g.tLen, PLOT.w);
+  assert.strictEqual(g.baseline, PLOT.y + PLOT.h); // bottom
+  assert.strictEqual(g.vLen, PLOT.h);
+  assert.strictEqual(g.vSign, -1); // value grows up (decreasing y)
+});
+
+test("makeGeom: vertical maps time→y, value right from left", () => {
+  const g = core.makeGeom(true, PLOT, SPAN);
+  assert.strictEqual(g.tStart, PLOT.y);
+  assert.strictEqual(g.tLen, PLOT.h);
+  assert.strictEqual(g.baseline, PLOT.x); // left
+  assert.strictEqual(g.vLen, PLOT.w);
+  assert.strictEqual(g.vSign, 1);
+});
+
+test("projTime: horizontal start→left edge, end→right edge", () => {
+  const g = core.makeGeom(false, PLOT, SPAN);
+  assert.strictEqual(core.projTime(g, 0, 0), PLOT.x);
+  assert.strictEqual(core.projTime(g, 0, SPAN), PLOT.x + PLOT.w);
+  assert.strictEqual(core.projTime(g, 0, SPAN / 2), PLOT.x + PLOT.w / 2);
+});
+
+test("projTime: vertical start→top edge, end→bottom edge", () => {
+  const g = core.makeGeom(true, PLOT, SPAN);
+  assert.strictEqual(core.projTime(g, 0, 0), PLOT.y);          // earliest at top
+  assert.strictEqual(core.projTime(g, 0, SPAN), PLOT.y + PLOT.h); // latest at bottom
+});
+
+test("projTime/projInvTime: round-trip both orientations", () => {
+  for (const vertical of [false, true]) {
+    const g = core.makeGeom(vertical, PLOT, SPAN);
+    for (const t of [0, 137, 500, 999, SPAN]) {
+      const p = core.projTime(g, 0, t);
+      assert.ok(Math.abs(core.projInvTime(g, 0, p) - t) < 1e-9, `round-trip t=${t} vertical=${vertical}`);
+    }
+  }
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

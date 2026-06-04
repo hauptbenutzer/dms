@@ -18,6 +18,7 @@ const state = {
   granularity: "auto",
   colorByAuthor: false,         // segment bars into per-author color slices
   colorMode: "stacked",         // "stacked" | "dominant" (plurality author)
+  vertical: false,              // mobile/portrait: time runs down the Y axis
 };
 
 /* Distinct, reasonably colorblind-friendly palette for authors. */
@@ -37,8 +38,13 @@ const ctx = canvas.getContext("2d");
 const tooltip = $("tooltip");
 const rangeLabel = $("rangeLabel");
 
-/* Layout constants (CSS px) */
-const PAD = { left: 44, right: 18, top: 28, bottom: 30 };
+/* Layout padding (CSS px). In vertical mode the time labels move to the left
+ * margin and the count labels to the top, so the padding differs. */
+function padFor() {
+  return state.vertical
+    ? { left: 56, right: 12, top: 22, bottom: 14 }
+    : { left: 44, right: 18, top: 28, bottom: 30 };
+}
 
 /* Pure logic (parseTs, normalize, floorTo, addUnit, chooseUnit,
  * lowerBound, generateSample, UNITS) comes from core.js. */
@@ -130,7 +136,8 @@ function dominantSenderByIndex(i0, i1) {
 function currentUnit() {
   const span = state.view.end - state.view.start;
   if (state.granularity !== "auto") return state.granularity;
-  const maxBuckets = Math.max(8, Math.floor(plot.w / 6));
+  const timeLen = state.vertical ? plot.h : plot.w; // bars run along the time axis
+  const maxBuckets = Math.max(8, Math.floor(timeLen / 6));
   return chooseUnit(span, maxBuckets);
 }
 
@@ -152,13 +159,36 @@ function buildBuckets(unit) {
  * Rendering
  * ============================================================ */
 
-function timeToX(t) {
-  const { start, end } = state.view;
-  return plot.x + ((t - start) / (end - start)) * plot.w;
+/* ---- Orientation-aware projection ----
+ * "time" runs along one screen axis, "value" (count) along the other.
+ *   horizontal (desktop): time → x, value grows up from the bottom baseline.
+ *   vertical   (mobile):  time → y, value grows right from the left baseline.
+ */
+let geom = null;
+function recomputeGeom() {
+  geom = makeGeom(state.vertical, plot, (state.view.end - state.view.start) || 1);
 }
-function xToTime(x) {
-  const { start, end } = state.view;
-  return start + ((x - plot.x) / plot.w) * (end - start);
+function tpos(t) { return projTime(geom, state.view.start, t); }
+function ptime(p) { return projInvTime(geom, state.view.start, p); }
+
+// Pointer (sx, sy) → position along the time axis / distance along value axis.
+function pointerTime(sx, sy) { return geom.vertical ? sy : sx; }
+function pointerValue(sx, sy) { return geom.vertical ? (sx - geom.baseline) * geom.vSign : (geom.baseline - sy); }
+function inPlot(sx, sy) {
+  return sx >= plot.x && sx <= plot.x + plot.w && sy >= plot.y && sy <= plot.y + plot.h;
+}
+
+// Fill a rect spanning [tPos, tPos+tThick] on the time axis and [vLo, vHi]
+// (distance from the baseline) on the value axis. `grow` extends the value
+// side to hide sub-pixel seams.
+function fillSeg(g, tPos, tThick, vLo, vHi, grow = 0) {
+  const len = (vHi - vLo) + grow;
+  if (geom.vertical) g.fillRect(geom.baseline + vLo, tPos, len, tThick);
+  else g.fillRect(tPos, geom.baseline - vHi, tThick, len);
+}
+function strokeBar(g, tPos, tThick, barLen) {
+  if (geom.vertical) g.strokeRect(geom.baseline - 0.5, tPos - 0.5, barLen + 1, tThick + 1);
+  else g.strokeRect(tPos - 0.5, geom.baseline - barLen - 0.5, tThick + 1, barLen + 1);
 }
 
 function render() {
@@ -169,10 +199,12 @@ function render() {
   const ch = Math.max(1, Math.round(H * dpr));
   if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
 
+  const PAD = padFor();
   plot = {
     x: PAD.left, y: PAD.top,
     w: W - PAD.left - PAD.right, h: H - PAD.top - PAD.bottom,
   };
+  recomputeGeom();
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (state.messages.length === 0) {
@@ -196,7 +228,7 @@ function render() {
 function ensureScene(W, H, dpr) {
   const key = [
     W, H, dpr, state.view.start, state.view.end, state.granularity,
-    state.colorByAuthor, state.colorMode, hoverStart, dataVersion,
+    state.colorByAuthor, state.colorMode, state.vertical, hoverStart, dataVersion,
   ].join("|");
   if (key === sceneKey) return;
   sceneKey = key;
@@ -223,88 +255,89 @@ function ensureScene(W, H, dpr) {
 }
 
 function drawBars(g, buckets, maxCount) {
-  const span = state.view.end - state.view.start;
-  const baseline = plot.y + plot.h;
   for (const b of buckets) {
     if (b.count === 0) continue;
-    const x0 = plot.x + ((b.start - state.view.start) / span) * plot.w;
-    const x1 = plot.x + ((b.end - state.view.start) / span) * plot.w;
-    const bw = Math.max(1, x1 - x0 - 0.6);
-    const bx = x0 + 0.3;
-    const bh = (b.count / maxCount) * plot.h;
-    const barTop = baseline - bh;
+    const tp0 = tpos(b.start);
+    const tp1 = tpos(b.end);
+    const tThick = Math.max(1, tp1 - tp0 - 0.6);
+    const tOff = tp0 + 0.3;
+    const barLen = (b.count / maxCount) * geom.vLen;
     const hovered = b.start === hoverStart;
 
     if (state.colorByAuthor && state.colorMode === "dominant") {
-      drawDominantBarcode(g, b, bx, bw, barTop, bh);
+      drawDominantBarcode(g, b, tOff, tThick, barLen);
     } else if (state.colorByAuthor) {
-      // Stack one slice per author from the baseline up.
-      let yCursor = baseline;
+      // Stack one slice per author outward from the baseline.
+      let cum = 0;
       for (const s of state.senders) {
         const c = senderCountInRange(s, b.start, b.end);
         if (!c) continue;
-        const segH = (c / maxCount) * plot.h;
-        yCursor -= segH;
+        const segLen = (c / maxCount) * geom.vLen;
         g.fillStyle = colorForSender(s);
-        g.fillRect(bx, yCursor, bw, segH);
+        fillSeg(g, tOff, tThick, cum, cum + segLen, 0.4);
+        cum += segLen;
       }
     } else {
       g.fillStyle = hovered ? "#6ea8ff" : "#3b6fd4";
-      g.fillRect(bx, barTop, bw, bh);
+      fillSeg(g, tOff, tThick, 0, barLen);
     }
 
     if (state.colorByAuthor && hovered) {
       g.strokeStyle = "#e6edf3";
       g.lineWidth = 1;
-      g.strokeRect(bx - 0.5, barTop - 0.5, bw + 1, bh + 1);
+      strokeBar(g, tOff, tThick, barLen);
     }
   }
 }
 
 // Fill the bar with ~1px rows. Each row covers an equal share of this unit's
 // messages in chronological order, colored by that group's dominant author.
-// Top row = earliest messages (matches the scrub direction), bottom = latest.
-// Splitting by message share (not wall-clock time) keeps the bar fully filled
-// regardless of how clustered the messages are within the unit.
-function drawDominantBarcode(g, b, bx, bw, barTop, bh) {
+// The far end (tip, away from baseline) = earliest messages, matching the
+// scrub direction. Splitting by message share (not wall-clock time) keeps the
+// bar fully filled regardless of how clustered the messages are.
+function drawDominantBarcode(g, b, tOff, tThick, barLen) {
   const lo = lowerBound(state.timestamps, b.start);
   const hi = lowerBound(state.timestamps, b.end);
   const count = hi - lo;
   if (count <= 0) return;
-  const rows = Math.max(1, Math.min(Math.round(bh), count));
-  const rowH = bh / rows;
+  const rows = Math.max(1, Math.min(Math.round(barLen), count));
+  const rowLen = barLen / rows;
   for (let p = 0; p < rows; p++) {
     const i0 = lo + Math.floor((p / rows) * count);
     const i1 = lo + Math.floor(((p + 1) / rows) * count);
     const s = dominantSenderByIndex(i0, Math.max(i1, i0 + 1));
     g.fillStyle = colorForSender(s);
-    g.fillRect(bx, barTop + p * rowH, bw, rowH + 0.6);
+    // p = 0 (earliest) sits at the tip (far from baseline).
+    const vHi = barLen - p * rowLen;
+    fillSeg(g, tOff, tThick, vHi - rowLen, vHi, 0.6);
   }
 }
 
-// Vertical guide + a dot marking the scrub position on the hovered bar.
-// The dot's height reflects which message within the time unit a click opens
-// (clamped to the bar, so cursor-above-bar sits at the top = earliest).
+// Guide line along the value axis at the hovered time, plus a dot marking the
+// scrub position on the hovered bar. The dot's distance from the baseline
+// reflects which message a click opens (clamped to the bar, so pointer beyond
+// the tip sits at the tip = earliest).
 function drawCrosshair() {
   if (hoverX == null) return;
-  const x = Math.round(hoverX) + 0.5;
-  const baseline = plot.y + plot.h;
+  const tp = Math.round(pointerTime(hoverX, hoverY)) + 0.5;
   ctx.save();
   ctx.strokeStyle = "rgba(110, 168, 255, 0.55)";
   ctx.lineWidth = 1;
   ctx.setLineDash([4, 3]);
   ctx.beginPath();
-  ctx.moveTo(x, plot.y);
-  ctx.lineTo(x, baseline);
+  if (geom.vertical) { ctx.moveTo(plot.x, tp); ctx.lineTo(plot.x + plot.w, tp); }
+  else { ctx.moveTo(tp, plot.y); ctx.lineTo(tp, plot.y + plot.h); }
   ctx.stroke();
   ctx.setLineDash([]);
 
   const b = hoverStart != null ? drawnBuckets.find((d) => d.start === hoverStart) : null;
-  if (b && b.count > 0 && hoverY != null) {
-    const barTop = baseline - (b.count / viewMax) * plot.h;
-    const cy = clamp(hoverY, barTop, baseline);
+  if (b && b.count > 0) {
+    const barLen = (b.count / viewMax) * geom.vLen;
+    const v = clamp(pointerValue(hoverX, hoverY), 0, barLen);
+    const dx = geom.vertical ? geom.baseline + v : pointerTime(hoverX, hoverY);
+    const dy = geom.vertical ? pointerTime(hoverX, hoverY) : geom.baseline - v;
     ctx.beginPath();
-    ctx.arc(x, cy, 4.5, 0, 2 * Math.PI);
+    ctx.arc(dx, dy, 4.5, 0, 2 * Math.PI);
     ctx.fillStyle = "#dce9ff";
     ctx.fill();
     ctx.lineWidth = 1.5;
@@ -314,46 +347,69 @@ function drawCrosshair() {
   ctx.restore();
 }
 
+// Count gridlines, perpendicular to the value axis, with numeric labels.
 function drawGrid(g, maxCount) {
-  g.strokeStyle = "#222a34";
   g.fillStyle = "#6b7785";
   g.lineWidth = 1;
   g.font = "11px -apple-system, system-ui, sans-serif";
-  g.textAlign = "right";
-  g.textBaseline = "middle";
 
   const steps = 4;
   for (let i = 0; i <= steps; i++) {
     const val = Math.round((maxCount * i) / steps);
-    const y = plot.y + plot.h - (i / steps) * plot.h;
+    const v = (i / steps) * geom.vLen;
+    g.strokeStyle = "#222a34";
     g.beginPath();
-    g.moveTo(plot.x, Math.round(y) + 0.5);
-    g.lineTo(plot.x + plot.w, Math.round(y) + 0.5);
-    g.stroke();
-    g.fillText(String(val), plot.x - 8, y);
+    if (geom.vertical) {
+      const x = Math.round(geom.baseline + v) + 0.5;
+      g.moveTo(x, plot.y);
+      g.lineTo(x, plot.y + plot.h);
+      g.stroke();
+      g.textAlign = "center";
+      g.textBaseline = "bottom";
+      g.fillText(String(val), x, plot.y - 4);
+    } else {
+      const y = Math.round(geom.baseline - v) + 0.5;
+      g.moveTo(plot.x, y);
+      g.lineTo(plot.x + plot.w, y);
+      g.stroke();
+      g.textAlign = "right";
+      g.textBaseline = "middle";
+      g.fillText(String(val), plot.x - 8, geom.baseline - v);
+    }
   }
 }
 
+// Time tick lines + labels along the time axis.
 function drawAxis(g, unit) {
   // Choose a label unit that's coarser than the bar unit so labels don't crowd.
-  const span = state.view.end - state.view.start;
-  const labelUnit = chooseUnit(span, Math.max(2, Math.floor(plot.w / 90)));
+  const labelUnit = chooseUnit(geom.span, Math.max(2, Math.floor(geom.tLen / 90)));
   g.fillStyle = "#8b97a4";
   g.font = "11px -apple-system, system-ui, sans-serif";
-  g.textAlign = "center";
-  g.textBaseline = "top";
 
   let t = floorTo(state.view.start, labelUnit);
   if (t < state.view.start) t = addUnit(t, labelUnit, 1);
   let guard = 0;
   while (t <= state.view.end && guard++ < 1000) {
-    const x = timeToX(t);
-    g.beginPath();
-    g.moveTo(x + 0.5, plot.y);
-    g.lineTo(x + 0.5, plot.y + plot.h + 4);
+    const p = tpos(t);
     g.strokeStyle = "#1d242d";
-    g.stroke();
-    g.fillText(fmtTick(t, labelUnit), x, plot.y + plot.h + 7);
+    g.beginPath();
+    if (geom.vertical) {
+      const y = Math.round(p) + 0.5;
+      g.moveTo(plot.x - 4, y);
+      g.lineTo(plot.x + plot.w, y);
+      g.stroke();
+      g.textAlign = "right";
+      g.textBaseline = "middle";
+      g.fillText(fmtTick(t, labelUnit), plot.x - 8, y);
+    } else {
+      const x = Math.round(p) + 0.5;
+      g.moveTo(x, plot.y);
+      g.lineTo(x, plot.y + plot.h + 4);
+      g.stroke();
+      g.textAlign = "center";
+      g.textBaseline = "top";
+      g.fillText(fmtTick(t, labelUnit), x, plot.y + plot.h + 7);
+    }
     t = addUnit(t, labelUnit, 1);
   }
 }
@@ -407,35 +463,35 @@ let hoverStart = null;
 let hoverX = null; // raw cursor x within the plot; drives the crosshair
 let hoverY = null; // raw cursor y; selects the message within the bucket
 
-function bucketAtX(x) {
-  const t = xToTime(x);
+function bucketAtPos(timePos) {
+  const t = ptime(timePos);
   for (const b of drawnBuckets) {
     if (t >= b.start && t < b.end) return b;
   }
   return null;
 }
 
-// The message a click at (x, y) would open the reader on.
+// The message a click at screen (sx, sy) would open the reader on.
 //
-// x selects the time-unit bucket. Within that bucket, the cursor's vertical
-// position is scaled by the *bar height* (not the full y-axis): at the
-// baseline you land on the latest message of the unit, at the bar's top the
-// earliest. Above the bar it clamps to the earliest message of that unit.
-function landingIndex(x, y) {
-  const b = bucketAtX(x);
+// The time-axis position selects the bucket. Within it, the pointer's distance
+// from the baseline along the value axis is scaled by the *bar length* (not the
+// whole axis): at the baseline you land on the latest message of the unit, at
+// the bar's tip the earliest. Beyond the tip it clamps to the earliest.
+function landingIndex(sx, sy) {
+  const tp = pointerTime(sx, sy);
+  const b = bucketAtPos(tp);
   const len = state.messages.length;
   if (!b) {
     // In a gap between bars: fall back to the nearest message by time.
-    return clamp(lowerBound(state.timestamps, xToTime(x)), 0, len - 1);
+    return clamp(lowerBound(state.timestamps, ptime(tp)), 0, len - 1);
   }
   const lo = lowerBound(state.timestamps, b.start);
   const hi = lowerBound(state.timestamps, b.end);
   const count = hi - lo;
   if (count <= 0) return clamp(lo, 0, len - 1);
 
-  const baseline = plot.y + plot.h;
-  const barTop = baseline - (b.count / viewMax) * plot.h;
-  const f = clamp((y - barTop) / (baseline - barTop), 0, 1); // 0 = top, 1 = baseline
+  const barLen = (b.count / viewMax) * geom.vLen;
+  const f = clamp(1 - pointerValue(sx, sy) / barLen, 0, 1); // tip → 0 (earliest), baseline → 1
   return lo + Math.round(f * (count - 1));
 }
 
@@ -444,15 +500,15 @@ canvas.addEventListener("mousemove", (e) => {
   const rect = canvas.getBoundingClientRect();
   const x = e.clientX - rect.left;
   const y = e.clientY - rect.top;
-  const inPlot = x >= plot.x && x <= plot.x + plot.w;
-  const b = inPlot ? bucketAtX(x) : null;
+  const within = inPlot(x, y);
+  const b = within ? bucketAtPos(pointerTime(x, y)) : null;
 
   hoverStart = b ? b.start : null;
-  hoverX = inPlot ? x : null;
-  hoverY = inPlot ? y : null;
+  hoverX = within ? x : null;
+  hoverY = within ? y : null;
   render(); // redraw every move so the crosshair tracks the cursor
 
-  if (inPlot && state.messages.length) {
+  if (within && state.messages.length) {
     const m = state.messages[landingIndex(x, y)];
     let html = "";
     if (b && b.count > 0) {
@@ -508,13 +564,23 @@ function fmtRange(startMs, endMsExclusive) {
   return `${fmtDate(startMs)} – ${fmtDate(endMsExclusive - 1)}`;
 }
 
-/* --- Click to open reader (suppressed if it was a drag) --- */
-let downX = 0, downT = 0, dragging = false, moved = 0;
+// Shift the view by a pixel delta along the time axis.
+function panByPixels(dPx) {
+  const dt = (dPx / geom.tLen) * geom.span;
+  let ns = state.view.start - dt;
+  let ne = state.view.end - dt;
+  ({ ns, ne } = clampView(ns, ne));
+  state.view.start = ns;
+  state.view.end = ne;
+  render();
+}
+
+/* --- Mouse drag to pan, click to open reader --- */
+let downPos = 0, dragging = false, moved = 0;
 
 canvas.addEventListener("mousedown", (e) => {
   const rect = canvas.getBoundingClientRect();
-  downX = e.clientX - rect.left;
-  downT = xToTime(downX);
+  downPos = pointerTime(e.clientX - rect.left, e.clientY - rect.top);
   dragging = true;
   moved = 0;
   tooltip.hidden = true;
@@ -525,20 +591,12 @@ canvas.addEventListener("mousedown", (e) => {
 window.addEventListener("mousemove", (e) => {
   if (!dragging) return;
   const rect = canvas.getBoundingClientRect();
-  const x = e.clientX - rect.left;
-  const dx = x - downX;
-  moved = Math.max(moved, Math.abs(dx));
-  // Pan: keep downT pinned under the cursor.
-  const span = state.view.end - state.view.start;
-  const dt = (dx / plot.w) * span;
-  let ns = state.view.start - dt;
-  let ne = state.view.end - dt;
-  ({ ns, ne } = clampView(ns, ne));
-  state.view.start = ns;
-  state.view.end = ne;
-  downX = x;
+  const pos = pointerTime(e.clientX - rect.left, e.clientY - rect.top);
+  const d = pos - downPos;
+  moved = Math.max(moved, Math.abs(d));
+  downPos = pos;
   tooltip.hidden = true;
-  render();
+  panByPixels(d);
 });
 
 window.addEventListener("mouseup", (e) => {
@@ -549,18 +607,80 @@ window.addEventListener("mouseup", (e) => {
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    if (x >= plot.x && x <= plot.x + plot.w) openReaderAtIndex(landingIndex(x, y));
+    if (inPlot(x, y)) openReaderAtIndex(landingIndex(x, y));
   }
 });
 
-/* --- Wheel zoom centered on cursor --- */
+/* --- Wheel zoom centered on cursor (along the time axis) --- */
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
   const rect = canvas.getBoundingClientRect();
-  const x = e.clientX - rect.left;
-  const pivot = xToTime(Math.max(plot.x, Math.min(plot.x + plot.w, x)));
+  const p = pointerTime(e.clientX - rect.left, e.clientY - rect.top);
+  const pivot = ptime(clamp(p, geom.tStart, geom.tStart + geom.tLen));
   const factor = e.deltaY > 0 ? 1.18 : 1 / 1.18;
   zoomAround(pivot, factor);
+}, { passive: false });
+
+/* --- Touch: one-finger drag to pan, two-finger pinch to zoom, tap to open.
+ * All gestures run along whichever axis time currently occupies, so on mobile
+ * (vertical mode) panning and zooming are natural vertical motions. --- */
+let touchMode = null; // null | "pan" | "pinch"
+let touchLastPos = 0, touchMoved = 0, pinchDist = 0, pinchPivot = 0;
+
+function touchPoint(t) {
+  const rect = canvas.getBoundingClientRect();
+  return { x: t.clientX - rect.left, y: t.clientY - rect.top };
+}
+
+canvas.addEventListener("touchstart", (e) => {
+  if (e.touches.length === 1) {
+    const p = touchPoint(e.touches[0]);
+    touchMode = "pan";
+    touchLastPos = pointerTime(p.x, p.y);
+    touchMoved = 0;
+    tooltip.hidden = true;
+    hoverX = null; hoverY = null;
+  } else if (e.touches.length === 2) {
+    const a = touchPoint(e.touches[0]), b = touchPoint(e.touches[1]);
+    touchMode = "pinch";
+    pinchDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    const mid = pointerTime((a.x + b.x) / 2, (a.y + b.y) / 2);
+    pinchPivot = ptime(clamp(mid, geom.tStart, geom.tStart + geom.tLen));
+  }
+  e.preventDefault();
+}, { passive: false });
+
+canvas.addEventListener("touchmove", (e) => {
+  if (touchMode === "pan" && e.touches.length === 1) {
+    const p = touchPoint(e.touches[0]);
+    const pos = pointerTime(p.x, p.y);
+    touchMoved += Math.abs(pos - touchLastPos);
+    panByPixels(pos - touchLastPos);
+    touchLastPos = pos;
+  } else if (touchMode === "pinch" && e.touches.length === 2) {
+    const a = touchPoint(e.touches[0]), b = touchPoint(e.touches[1]);
+    const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    zoomAround(pinchPivot, pinchDist / dist); // fingers apart → zoom in
+    pinchDist = dist;
+  }
+  e.preventDefault();
+}, { passive: false });
+
+canvas.addEventListener("touchend", (e) => {
+  if (touchMode === "pan" && touchMoved < 8 && e.changedTouches.length) {
+    const p = touchPoint(e.changedTouches[0]);
+    if (inPlot(p.x, p.y)) openReaderAtIndex(landingIndex(p.x, p.y));
+  }
+  if (e.touches.length === 0) {
+    touchMode = null;
+  } else if (e.touches.length === 1) {
+    // Pinch released to one finger: resume panning (no tap).
+    const p = touchPoint(e.touches[0]);
+    touchMode = "pan";
+    touchLastPos = pointerTime(p.x, p.y);
+    touchMoved = 99;
+  }
+  e.preventDefault();
 }, { passive: false });
 
 function zoomAround(pivot, factor) {
@@ -809,4 +929,23 @@ window.addEventListener("drop", (e) => {
   else if (dataLoaded()) dz.classList.add("hidden");
 });
 
-window.addEventListener("resize", () => { if (state.messages.length) render(); });
+/* Auto-orientation: narrow / portrait viewports flip the timeline so time runs
+ * down the Y axis and pan/zoom become vertical gestures. */
+const orientationMQ = window.matchMedia("(max-width: 760px)");
+function applyOrientation() {
+  const v = orientationMQ.matches;
+  if (v !== state.vertical) {
+    state.vertical = v;
+    document.body.classList.toggle("vertical", v);
+    sceneKey = "";
+    if (state.messages.length) render();
+  }
+}
+if (orientationMQ.addEventListener) orientationMQ.addEventListener("change", applyOrientation);
+else if (orientationMQ.addListener) orientationMQ.addListener(applyOrientation);
+applyOrientation();
+
+window.addEventListener("resize", () => {
+  applyOrientation();
+  if (state.messages.length) render();
+});

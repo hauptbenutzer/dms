@@ -169,6 +169,25 @@
     return d.getTime();
   }
 
+  /* ---- Orientation-aware projection geometry ----
+   * Maps the timeline's "time" and "value" (count) axes onto screen axes.
+   *   horizontal: time → x, value grows up from the bottom baseline.
+   *   vertical:   time → y, value grows right from the left baseline.
+   * plot = { x, y, w, h } is the drawable region; span is the visible ms range.
+   */
+  function makeGeom(vertical, plot, span) {
+    return vertical
+      ? { vertical: true,  tStart: plot.y, tLen: plot.h, baseline: plot.x, vLen: plot.w, vSign: 1, span }
+      : { vertical: false, tStart: plot.x, tLen: plot.w, baseline: plot.y + plot.h, vLen: plot.h, vSign: -1, span };
+  }
+  // time → screen position along the time axis, and its inverse.
+  function projTime(geom, viewStart, t) {
+    return geom.tStart + ((t - viewStart) / geom.span) * geom.tLen;
+  }
+  function projInvTime(geom, viewStart, p) {
+    return viewStart + ((p - geom.tStart) / geom.tLen) * geom.span;
+  }
+
   // Choose a unit so the visible span yields <= maxBuckets buckets.
   function chooseUnit(span, maxBuckets) {
     for (const u of UNITS) {
@@ -243,5 +262,6 @@
   return {
     UNITS, parseTs, pick, normalize, parseChatText, parseInput,
     floorTo, addUnit, chooseUnit, lowerBound, generateSample,
+    makeGeom, projTime, projInvTime,
   };
 });

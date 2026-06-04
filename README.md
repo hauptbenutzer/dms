@@ -19,6 +19,9 @@ JSON export.
 ## What it does
 
 - **Timeline** — a histogram of how many messages were sent per time unit.
+- **Responsive / mobile** — on narrow or portrait viewports the timeline
+  rotates so time runs down the screen; one-finger drag pans, two-finger pinch
+  zooms, and a tap opens the reader — all vertical, natural gestures.
 - **Zoom & pan** — scroll to zoom in/out, drag to pan. Granularity adapts
   automatically (year → month → week → day → hour → minute), or pin a level
   with the dropdown.
