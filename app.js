@@ -17,6 +17,7 @@ const state = {
   view: { start: 0, end: 0 },   // visible window (ms)
   granularity: "auto",
   colorByAuthor: false,         // segment bars into per-author color slices
+  colorMode: "stacked",         // "stacked" | "dominant" (plurality author)
 };
 
 /* Distinct, reasonably colorblind-friendly palette for authors. */
@@ -104,6 +105,16 @@ function senderCountInRange(sender, startMs, endMs) {
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
+// Author who sent the most messages in [b.start, b.end); first-seen wins ties.
+function dominantSender(b) {
+  let best = null, bestC = 0;
+  for (const s of state.senders) {
+    const c = senderCountInRange(s, b.start, b.end);
+    if (c > bestC) { bestC = c; best = s; }
+  }
+  return best;
+}
+
 function currentUnit() {
   const span = state.view.end - state.view.start;
   if (state.granularity !== "auto") return state.granularity;
@@ -185,20 +196,28 @@ function render() {
     const hovered = b.start === hoverStart;
 
     if (state.colorByAuthor) {
-      // Stack one slice per author from the baseline up.
-      let yCursor = baseline;
-      for (const s of state.senders) {
-        const c = senderCountInRange(s, b.start, b.end);
-        if (!c) continue;
-        const segH = (c / maxCount) * plot.h;
-        yCursor -= segH;
-        ctx.fillStyle = colorForSender(s);
-        ctx.fillRect(bx, yCursor, bw, segH);
+      const bh = (b.count / maxCount) * plot.h;
+      if (state.colorMode === "dominant") {
+        // Whole bar painted with the plurality author's color.
+        const s = dominantSender(b);
+        ctx.fillStyle = s ? colorForSender(s) : "#3b6fd4";
+        ctx.fillRect(bx, baseline - bh, bw, bh);
+      } else {
+        // Stack one slice per author from the baseline up.
+        let yCursor = baseline;
+        for (const s of state.senders) {
+          const c = senderCountInRange(s, b.start, b.end);
+          if (!c) continue;
+          const segH = (c / maxCount) * plot.h;
+          yCursor -= segH;
+          ctx.fillStyle = colorForSender(s);
+          ctx.fillRect(bx, yCursor, bw, segH);
+        }
       }
       if (hovered) {
         ctx.strokeStyle = "#e6edf3";
         ctx.lineWidth = 1;
-        ctx.strokeRect(bx - 0.5, plot.y + plot.h - (b.count / maxCount) * plot.h - 0.5, bw + 1, (b.count / maxCount) * plot.h + 1);
+        ctx.strokeRect(bx - 0.5, baseline - bh - 0.5, bw + 1, bh + 1);
       }
     } else {
       const bh = (b.count / maxCount) * plot.h;
@@ -656,11 +675,17 @@ $("zoomOut").addEventListener("click", () => {
 $("resetZoom").addEventListener("click", () => { fitAll(); render(); });
 
 const colorToggle = $("colorToggle");
+const colorMode = $("colorMode");
 colorToggle.addEventListener("click", () => {
   state.colorByAuthor = !state.colorByAuthor;
   colorToggle.classList.toggle("active", state.colorByAuthor);
   colorToggle.setAttribute("aria-pressed", String(state.colorByAuthor));
+  colorMode.classList.toggle("hidden", !state.colorByAuthor);
   updateLegend();
+  render();
+});
+colorMode.addEventListener("change", (e) => {
+  state.colorMode = e.target.value;
   render();
 });
 
