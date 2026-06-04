@@ -48,6 +48,16 @@ let drawnBuckets = [];
 let plot = { x: 0, y: 0, w: 0, h: 0 };
 let viewMax = 1; // max bucket count in the current frame (bar-height scale)
 
+/* Offscreen cache of the static scene (grid + axis + bars). Rebuilt only when
+ * the view/mode/size changes, so hover redraws (crosshair) stay cheap even with
+ * the per-pixel dominant-author barcode. */
+const sceneCanvas = document.createElement("canvas");
+const sceneCtx = sceneCanvas.getContext("2d");
+let sceneKey = "";
+let dataVersion = 0; // bumped on load to invalidate the cache
+
+const EMPTY_COLOR = "#252c37"; // sub-slice with no messages (barcode mode)
+
 /* ============================================================
  * Data loading
  * ============================================================ */
@@ -71,6 +81,7 @@ function loadData(raw) {
 
   state.full.start = msgs[0].ts;
   state.full.end = msgs[msgs.length - 1].ts + 1;
+  dataVersion++;
   fitAll();
 
   $("dropzone").classList.add("hidden");
@@ -105,11 +116,11 @@ function senderCountInRange(sender, startMs, endMs) {
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-// Author who sent the most messages in [b.start, b.end); first-seen wins ties.
-function dominantSender(b) {
+// Author who sent the most messages in [a, b); first-seen wins ties, null if none.
+function dominantSenderInRange(a, b) {
   let best = null, bestC = 0;
   for (const s of state.senders) {
-    const c = senderCountInRange(s, b.start, b.end);
+    const c = senderCountInRange(s, a, b);
     if (c > bestC) { bestC = c; best = s; }
   }
   return best;
@@ -140,15 +151,6 @@ function buildBuckets(unit) {
  * Rendering
  * ============================================================ */
 
-function setupCanvasSize() {
-  const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.getBoundingClientRect();
-  canvas.width = Math.max(1, Math.round(rect.width * dpr));
-  canvas.height = Math.max(1, Math.round(rect.height * dpr));
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  return rect;
-}
-
 function timeToX(t) {
   const { start, end } = state.view;
   return plot.x + ((t - start) / (end - start)) * plot.w;
@@ -159,18 +161,52 @@ function xToTime(x) {
 }
 
 function render() {
-  const rect = setupCanvasSize();
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
   const W = rect.width, H = rect.height;
+  const cw = Math.max(1, Math.round(W * dpr));
+  const ch = Math.max(1, Math.round(H * dpr));
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
 
-  ctx.clearRect(0, 0, W, H);
   plot = {
-    x: PAD.left,
-    y: PAD.top,
-    w: W - PAD.left - PAD.right,
-    h: H - PAD.top - PAD.bottom,
+    x: PAD.left, y: PAD.top,
+    w: W - PAD.left - PAD.right, h: H - PAD.top - PAD.bottom,
   };
 
-  if (state.messages.length === 0) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (state.messages.length === 0) {
+    ctx.clearRect(0, 0, W, H);
+    sceneKey = "";
+    return;
+  }
+
+  ensureScene(W, H, dpr);
+
+  // Blit the cached scene (device pixels, 1:1), then overlay the crosshair.
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(sceneCanvas, 0, 0);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawCrosshair();
+  updateRangeLabel(currentUnit());
+}
+
+// Rebuild the cached scene only when something visible actually changed.
+function ensureScene(W, H, dpr) {
+  const key = [
+    W, H, dpr, state.view.start, state.view.end, state.granularity,
+    state.colorByAuthor, state.colorMode, hoverStart, dataVersion,
+  ].join("|");
+  if (key === sceneKey) return;
+  sceneKey = key;
+
+  if (sceneCanvas.width !== canvas.width || sceneCanvas.height !== canvas.height) {
+    sceneCanvas.width = canvas.width;
+    sceneCanvas.height = canvas.height;
+  }
+  const g = sceneCtx;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
 
   const unit = currentUnit();
   const buckets = buildBuckets(unit);
@@ -178,13 +214,14 @@ function render() {
 
   let maxCount = 0;
   for (const b of buckets) if (b.count > maxCount) maxCount = b.count;
-  maxCount = Math.max(1, maxCount);
-  viewMax = maxCount;
+  viewMax = Math.max(1, maxCount);
 
-  drawGrid(maxCount, unit);
-  drawAxis(unit);
+  drawGrid(g, viewMax);
+  drawAxis(g, unit);
+  drawBars(g, buckets, viewMax);
+}
 
-  // Bars
+function drawBars(g, buckets, maxCount) {
   const span = state.view.end - state.view.start;
   const baseline = plot.y + plot.h;
   for (const b of buckets) {
@@ -193,41 +230,50 @@ function render() {
     const x1 = plot.x + ((b.end - state.view.start) / span) * plot.w;
     const bw = Math.max(1, x1 - x0 - 0.6);
     const bx = x0 + 0.3;
+    const bh = (b.count / maxCount) * plot.h;
+    const barTop = baseline - bh;
     const hovered = b.start === hoverStart;
 
-    if (state.colorByAuthor) {
-      const bh = (b.count / maxCount) * plot.h;
-      if (state.colorMode === "dominant") {
-        // Whole bar painted with the plurality author's color.
-        const s = dominantSender(b);
-        ctx.fillStyle = s ? colorForSender(s) : "#3b6fd4";
-        ctx.fillRect(bx, baseline - bh, bw, bh);
-      } else {
-        // Stack one slice per author from the baseline up.
-        let yCursor = baseline;
-        for (const s of state.senders) {
-          const c = senderCountInRange(s, b.start, b.end);
-          if (!c) continue;
-          const segH = (c / maxCount) * plot.h;
-          yCursor -= segH;
-          ctx.fillStyle = colorForSender(s);
-          ctx.fillRect(bx, yCursor, bw, segH);
-        }
-      }
-      if (hovered) {
-        ctx.strokeStyle = "#e6edf3";
-        ctx.lineWidth = 1;
-        ctx.strokeRect(bx - 0.5, baseline - bh - 0.5, bw + 1, bh + 1);
+    if (state.colorByAuthor && state.colorMode === "dominant") {
+      drawDominantBarcode(g, b, bx, bw, barTop, bh);
+    } else if (state.colorByAuthor) {
+      // Stack one slice per author from the baseline up.
+      let yCursor = baseline;
+      for (const s of state.senders) {
+        const c = senderCountInRange(s, b.start, b.end);
+        if (!c) continue;
+        const segH = (c / maxCount) * plot.h;
+        yCursor -= segH;
+        g.fillStyle = colorForSender(s);
+        g.fillRect(bx, yCursor, bw, segH);
       }
     } else {
-      const bh = (b.count / maxCount) * plot.h;
-      ctx.fillStyle = hovered ? "#6ea8ff" : "#3b6fd4";
-      ctx.fillRect(bx, baseline - bh, bw, bh);
+      g.fillStyle = hovered ? "#6ea8ff" : "#3b6fd4";
+      g.fillRect(bx, barTop, bw, bh);
+    }
+
+    if (state.colorByAuthor && hovered) {
+      g.strokeStyle = "#e6edf3";
+      g.lineWidth = 1;
+      g.strokeRect(bx - 0.5, barTop - 0.5, bw + 1, bh + 1);
     }
   }
+}
 
-  drawCrosshair();
-  updateRangeLabel(unit);
+// Fill the bar with ~1px rows, each an equal time sub-slice of the unit colored
+// by its dominant author. Top row = earliest sub-slice (matches the scrub
+// direction), bottom = latest. Empty sub-slices read as a dim neutral.
+function drawDominantBarcode(g, b, bx, bw, barTop, bh) {
+  const rows = Math.max(1, Math.round(bh));
+  const rowH = bh / rows;
+  const span = b.end - b.start;
+  for (let p = 0; p < rows; p++) {
+    const t0 = b.start + (p / rows) * span;
+    const t1 = b.start + ((p + 1) / rows) * span;
+    const s = dominantSenderInRange(t0, t1);
+    g.fillStyle = s ? colorForSender(s) : EMPTY_COLOR;
+    g.fillRect(bx, barTop + p * rowH, bw, rowH + 0.6);
+  }
 }
 
 // Vertical guide + a dot marking the scrub position on the hovered bar.
@@ -262,47 +308,46 @@ function drawCrosshair() {
   ctx.restore();
 }
 
-function drawGrid(maxCount, unit) {
-  ctx.strokeStyle = "#222a34";
-  ctx.fillStyle = "#6b7785";
-  ctx.lineWidth = 1;
-  ctx.font = "11px -apple-system, system-ui, sans-serif";
-  ctx.textAlign = "right";
-  ctx.textBaseline = "middle";
+function drawGrid(g, maxCount) {
+  g.strokeStyle = "#222a34";
+  g.fillStyle = "#6b7785";
+  g.lineWidth = 1;
+  g.font = "11px -apple-system, system-ui, sans-serif";
+  g.textAlign = "right";
+  g.textBaseline = "middle";
 
   const steps = 4;
   for (let i = 0; i <= steps; i++) {
     const val = Math.round((maxCount * i) / steps);
     const y = plot.y + plot.h - (i / steps) * plot.h;
-    ctx.beginPath();
-    ctx.moveTo(plot.x, Math.round(y) + 0.5);
-    ctx.lineTo(plot.x + plot.w, Math.round(y) + 0.5);
-    ctx.stroke();
-    ctx.fillText(String(val), plot.x - 8, y);
+    g.beginPath();
+    g.moveTo(plot.x, Math.round(y) + 0.5);
+    g.lineTo(plot.x + plot.w, Math.round(y) + 0.5);
+    g.stroke();
+    g.fillText(String(val), plot.x - 8, y);
   }
 }
 
-function drawAxis(unit) {
+function drawAxis(g, unit) {
   // Choose a label unit that's coarser than the bar unit so labels don't crowd.
   const span = state.view.end - state.view.start;
   const labelUnit = chooseUnit(span, Math.max(2, Math.floor(plot.w / 90)));
-  ctx.fillStyle = "#8b97a4";
-  ctx.strokeStyle = "#2a313c";
-  ctx.font = "11px -apple-system, system-ui, sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "top";
+  g.fillStyle = "#8b97a4";
+  g.font = "11px -apple-system, system-ui, sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "top";
 
   let t = floorTo(state.view.start, labelUnit);
   if (t < state.view.start) t = addUnit(t, labelUnit, 1);
   let guard = 0;
   while (t <= state.view.end && guard++ < 1000) {
     const x = timeToX(t);
-    ctx.beginPath();
-    ctx.moveTo(x + 0.5, plot.y);
-    ctx.lineTo(x + 0.5, plot.y + plot.h + 4);
-    ctx.strokeStyle = "#1d242d";
-    ctx.stroke();
-    ctx.fillText(fmtTick(t, labelUnit), x, plot.y + plot.h + 7);
+    g.beginPath();
+    g.moveTo(x + 0.5, plot.y);
+    g.lineTo(x + 0.5, plot.y + plot.h + 4);
+    g.strokeStyle = "#1d242d";
+    g.stroke();
+    g.fillText(fmtTick(t, labelUnit), x, plot.y + plot.h + 7);
     t = addUnit(t, labelUnit, 1);
   }
 }

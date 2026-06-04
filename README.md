@@ -27,9 +27,11 @@ JSON export.
   (top/above the bar = earliest message, baseline = latest); a crosshair and
   dot preview the exact spot. Scroll up/down to read continuously.
 - **Color by author** — toggle to color bars by sender, with a legend. Two
-  styles: *Stacked* (each bar split into per-author slices) or *Dominant
-  author* (the whole bar painted with the color of whoever sent the most
-  messages in that time slice).
+  styles: *Stacked* (each bar split into per-author count slices) or *Dominant
+  over time* (the bar is filled with ~1px rows, each an equal time sub-slice of
+  the unit colored by its dominant author — top = earliest, bottom = latest;
+  quiet sub-slices show as a dim neutral). Taller, busier bars get finer time
+  resolution.
 
 ## Data formats
 
