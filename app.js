@@ -56,8 +56,6 @@ const sceneCtx = sceneCanvas.getContext("2d");
 let sceneKey = "";
 let dataVersion = 0; // bumped on load to invalidate the cache
 
-const EMPTY_COLOR = "#252c37"; // sub-slice with no messages (barcode mode)
-
 /* ============================================================
  * Data loading
  * ============================================================ */
@@ -116,11 +114,14 @@ function senderCountInRange(sender, startMs, endMs) {
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-// Author who sent the most messages in [a, b); first-seen wins ties, null if none.
-function dominantSenderInRange(a, b) {
+// Author who sent the most messages among messages[i0, i1); first-seen ties.
+function dominantSenderByIndex(i0, i1) {
   let best = null, bestC = 0;
-  for (const s of state.senders) {
-    const c = senderCountInRange(s, a, b);
+  const tally = new Map();
+  for (let i = i0; i < i1; i++) {
+    const s = state.messages[i].sender;
+    const c = (tally.get(s) || 0) + 1;
+    tally.set(s, c);
     if (c > bestC) { bestC = c; best = s; }
   }
   return best;
@@ -260,18 +261,23 @@ function drawBars(g, buckets, maxCount) {
   }
 }
 
-// Fill the bar with ~1px rows, each an equal time sub-slice of the unit colored
-// by its dominant author. Top row = earliest sub-slice (matches the scrub
-// direction), bottom = latest. Empty sub-slices read as a dim neutral.
+// Fill the bar with ~1px rows. Each row covers an equal share of this unit's
+// messages in chronological order, colored by that group's dominant author.
+// Top row = earliest messages (matches the scrub direction), bottom = latest.
+// Splitting by message share (not wall-clock time) keeps the bar fully filled
+// regardless of how clustered the messages are within the unit.
 function drawDominantBarcode(g, b, bx, bw, barTop, bh) {
-  const rows = Math.max(1, Math.round(bh));
+  const lo = lowerBound(state.timestamps, b.start);
+  const hi = lowerBound(state.timestamps, b.end);
+  const count = hi - lo;
+  if (count <= 0) return;
+  const rows = Math.max(1, Math.min(Math.round(bh), count));
   const rowH = bh / rows;
-  const span = b.end - b.start;
   for (let p = 0; p < rows; p++) {
-    const t0 = b.start + (p / rows) * span;
-    const t1 = b.start + ((p + 1) / rows) * span;
-    const s = dominantSenderInRange(t0, t1);
-    g.fillStyle = s ? colorForSender(s) : EMPTY_COLOR;
+    const i0 = lo + Math.floor((p / rows) * count);
+    const i1 = lo + Math.floor(((p + 1) / rows) * count);
+    const s = dominantSenderByIndex(i0, Math.max(i1, i0 + 1));
+    g.fillStyle = colorForSender(s);
     g.fillRect(bx, barTop + p * rowH, bw, rowH + 0.6);
   }
 }

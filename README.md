@@ -28,10 +28,10 @@ JSON export.
   dot preview the exact spot. Scroll up/down to read continuously.
 - **Color by author** — toggle to color bars by sender, with a legend. Two
   styles: *Stacked* (each bar split into per-author count slices) or *Dominant
-  over time* (the bar is filled with ~1px rows, each an equal time sub-slice of
-  the unit colored by its dominant author — top = earliest, bottom = latest;
-  quiet sub-slices show as a dim neutral). Taller, busier bars get finer time
-  resolution.
+  over time* (the bar is filled with ~1px rows, each covering an equal share of
+  the unit's messages in chronological order, colored by that group's dominant
+  author — top = earliest, bottom = latest). Splitting by message share keeps
+  the bar fully filled regardless of how clustered the messages are.
 
 ## Data formats
 
