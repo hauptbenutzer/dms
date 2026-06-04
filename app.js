@@ -1000,3 +1000,13 @@ window.addEventListener("resize", () => {
   applyOrientation();
   if (state.messages.length) render();
 });
+
+/* Register the service worker so the app installs to the home screen and runs
+ * offline. Served over file:// (no SW support) this just no-ops. */
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {
+      /* Offline support is a progressive enhancement; ignore failures. */
+    });
+  });
+}
