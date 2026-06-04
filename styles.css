@@ -111,12 +111,10 @@ button.primary:hover { background: #3f7df0; }
 .tooltip .tt-count { color: var(--accent); font-weight: 600; }
 .tooltip .tt-date { color: var(--text-dim); }
 .tooltip .tt-jump {
-  margin-top: 5px; padding-top: 5px;
+  margin-top: 4px; padding-top: 4px;
   border-top: 1px solid var(--line);
-  color: var(--text); font-size: 11.5px;
-  max-width: 260px; white-space: normal;
+  color: var(--bar-hi); font-size: 11.5px;
 }
-.tooltip .tt-sender { color: var(--bar-hi); font-weight: 600; }
 
 /* ---------- Reader drawer ---------- */
 .reader {

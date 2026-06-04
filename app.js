@@ -316,10 +316,7 @@ canvas.addEventListener("mousemove", (e) => {
     } else {
       html = `<div class="tt-date">no messages here</div>`;
     }
-    html +=
-      `<div class="tt-jump">↘ opens at ${fmtDateTime(m.ts)}<br>` +
-      `<span class="tt-sender">${escapeHtml(m.sender)}:</span> ` +
-      `${escapeHtml(truncate(m.text, 42))}</div>`;
+    html += `<div class="tt-jump">↘ ${fmtDateTime(m.ts)}</div>`;
     tooltip.hidden = false;
     tooltip.innerHTML = html;
     tooltip.style.left = `${x}px`;
@@ -337,15 +334,6 @@ canvas.addEventListener("mouseleave", () => {
     render();
   }
 });
-
-function truncate(s, n) {
-  const one = String(s).replace(/\s+/g, " ").trim();
-  return one.length > n ? one.slice(0, n - 1) + "…" : one || "(no text)";
-}
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"]/g, (c) =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-}
 
 function bucketLabel(b) {
   const unit = currentUnit();
