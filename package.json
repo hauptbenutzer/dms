@@ -1,0 +1,11 @@
+{
+  "name": "dm-explorer",
+  "version": "0.1.0",
+  "description": "Client-side timeline explorer for old private DMs.",
+  "private": true,
+  "scripts": {
+    "test": "node test/core.test.js",
+    "serve": "python3 -m http.server 8000"
+  },
+  "license": "MIT"
+}

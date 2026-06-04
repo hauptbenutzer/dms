@@ -1,0 +1,563 @@
+"use strict";
+
+/* ============================================================
+ * DM Explorer — client-side timeline + reader for private DMs.
+ * No build step, no dependencies. Just open index.html.
+ * ============================================================ */
+
+/* ---------- State ---------- */
+const state = {
+  messages: [],      // normalized, sorted ascending by ts: {ts, sender, text, raw}
+  timestamps: [],    // parallel sorted array of ts (numbers) for binary search
+  senders: [],       // unique sender names, in first-seen order
+  meName: null,      // sender treated as "me" (right-aligned)
+  title: "Messages",
+  full: { start: 0, end: 0 },   // full data extent (ms)
+  view: { start: 0, end: 0 },   // visible window (ms)
+  granularity: "auto",
+};
+
+/* DOM refs */
+const $ = (id) => document.getElementById(id);
+const canvas = $("timeline");
+const ctx = canvas.getContext("2d");
+const tooltip = $("tooltip");
+const rangeLabel = $("rangeLabel");
+
+/* Layout constants (CSS px) */
+const PAD = { left: 44, right: 18, top: 28, bottom: 30 };
+
+/* Pure logic (parseTs, normalize, floorTo, addUnit, chooseUnit,
+ * lowerBound, generateSample, UNITS) comes from core.js. */
+
+/* Current frame's drawn buckets, kept for hit-testing. */
+let drawnBuckets = [];
+let plot = { x: 0, y: 0, w: 0, h: 0 };
+
+/* ============================================================
+ * Data loading
+ * ============================================================ */
+
+function loadData(raw) {
+  const { msgs, title } = normalize(raw);
+  state.messages = msgs;
+  state.timestamps = msgs.map((m) => m.ts);
+  state.title = title;
+
+  // Unique senders (first-seen order) + pick a default "me".
+  const seen = new Map();
+  for (const m of msgs) if (!seen.has(m.sender)) seen.set(m.sender, seen.size);
+  state.senders = [...seen.keys()];
+  state.meName = guessMe(state.senders);
+
+  state.full.start = msgs[0].ts;
+  state.full.end = msgs[msgs.length - 1].ts + 1;
+  fitAll();
+
+  $("dropzone").classList.add("hidden");
+  closeReader();
+  render();
+}
+
+function guessMe(senders) {
+  const lc = senders.map((s) => s.toLowerCase());
+  const i = lc.findIndex((s) => s === "me" || s === "you" || s === "self");
+  if (i >= 0) return senders[i];
+  // Otherwise treat the *last* distinct sender as "me" (arbitrary but stable).
+  return senders.length ? senders[senders.length - 1] : null;
+}
+
+/* ============================================================
+ * Bucketing helpers (floorTo / addUnit / chooseUnit / lowerBound
+ * live in core.js)
+ * ============================================================ */
+
+function countInRange(startMs, endMs) {
+  const a = state.timestamps;
+  return lowerBound(a, endMs) - lowerBound(a, startMs);
+}
+
+function currentUnit() {
+  const span = state.view.end - state.view.start;
+  if (state.granularity !== "auto") return state.granularity;
+  const maxBuckets = Math.max(8, Math.floor(plot.w / 6));
+  return chooseUnit(span, maxBuckets);
+}
+
+function buildBuckets(unit) {
+  const { start, end } = state.view;
+  const buckets = [];
+  let b = floorTo(start, unit);
+  let guard = 0;
+  const CAP = 5000;
+  while (b < end && guard++ < CAP) {
+    const next = addUnit(b, unit, 1);
+    buckets.push({ start: b, end: next, count: countInRange(b, next) });
+    b = next;
+  }
+  return buckets;
+}
+
+/* ============================================================
+ * Rendering
+ * ============================================================ */
+
+function setupCanvasSize() {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.max(1, Math.round(rect.width * dpr));
+  canvas.height = Math.max(1, Math.round(rect.height * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return rect;
+}
+
+function timeToX(t) {
+  const { start, end } = state.view;
+  return plot.x + ((t - start) / (end - start)) * plot.w;
+}
+function xToTime(x) {
+  const { start, end } = state.view;
+  return start + ((x - plot.x) / plot.w) * (end - start);
+}
+
+function render() {
+  const rect = setupCanvasSize();
+  const W = rect.width, H = rect.height;
+
+  ctx.clearRect(0, 0, W, H);
+  plot = {
+    x: PAD.left,
+    y: PAD.top,
+    w: W - PAD.left - PAD.right,
+    h: H - PAD.top - PAD.bottom,
+  };
+
+  if (state.messages.length === 0) return;
+
+  const unit = currentUnit();
+  const buckets = buildBuckets(unit);
+  drawnBuckets = buckets;
+
+  let maxCount = 0;
+  for (const b of buckets) if (b.count > maxCount) maxCount = b.count;
+  maxCount = Math.max(1, maxCount);
+
+  drawGrid(maxCount, unit);
+  drawAxis(unit);
+
+  // Bars
+  const span = state.view.end - state.view.start;
+  for (const b of buckets) {
+    if (b.count === 0) continue;
+    const x0 = plot.x + ((b.start - state.view.start) / span) * plot.w;
+    const x1 = plot.x + ((b.end - state.view.start) / span) * plot.w;
+    const bw = Math.max(1, x1 - x0 - 0.6);
+    const bh = (b.count / maxCount) * plot.h;
+    const y = plot.y + plot.h - bh;
+    ctx.fillStyle = b.start === hoverStart ? "#6ea8ff" : "#3b6fd4";
+    ctx.fillRect(x0 + 0.3, y, bw, bh);
+  }
+
+  updateRangeLabel(unit);
+}
+
+function drawGrid(maxCount, unit) {
+  ctx.strokeStyle = "#222a34";
+  ctx.fillStyle = "#6b7785";
+  ctx.lineWidth = 1;
+  ctx.font = "11px -apple-system, system-ui, sans-serif";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+
+  const steps = 4;
+  for (let i = 0; i <= steps; i++) {
+    const val = Math.round((maxCount * i) / steps);
+    const y = plot.y + plot.h - (i / steps) * plot.h;
+    ctx.beginPath();
+    ctx.moveTo(plot.x, Math.round(y) + 0.5);
+    ctx.lineTo(plot.x + plot.w, Math.round(y) + 0.5);
+    ctx.stroke();
+    ctx.fillText(String(val), plot.x - 8, y);
+  }
+}
+
+function drawAxis(unit) {
+  // Choose a label unit that's coarser than the bar unit so labels don't crowd.
+  const span = state.view.end - state.view.start;
+  const labelUnit = chooseUnit(span, Math.max(2, Math.floor(plot.w / 90)));
+  ctx.fillStyle = "#8b97a4";
+  ctx.strokeStyle = "#2a313c";
+  ctx.font = "11px -apple-system, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+
+  let t = floorTo(state.view.start, labelUnit);
+  if (t < state.view.start) t = addUnit(t, labelUnit, 1);
+  let guard = 0;
+  while (t <= state.view.end && guard++ < 1000) {
+    const x = timeToX(t);
+    ctx.beginPath();
+    ctx.moveTo(x + 0.5, plot.y);
+    ctx.lineTo(x + 0.5, plot.y + plot.h + 4);
+    ctx.strokeStyle = "#1d242d";
+    ctx.stroke();
+    ctx.fillText(fmtTick(t, labelUnit), x, plot.y + plot.h + 7);
+    t = addUnit(t, labelUnit, 1);
+  }
+}
+
+function updateRangeLabel(unit) {
+  const total = countInRange(state.view.start, state.view.end);
+  rangeLabel.textContent =
+    `${fmtDate(state.view.start)} – ${fmtDate(state.view.end)}  ·  ` +
+    `${total.toLocaleString()} msgs  ·  per ${unit}`;
+}
+
+/* ============================================================
+ * Formatting
+ * ============================================================ */
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function fmtDate(ms) {
+  const d = new Date(ms);
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+}
+function fmtDateTime(ms) {
+  const d = new Date(ms);
+  return `${fmtDate(ms)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function fmtTime(ms) {
+  const d = new Date(ms);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function fmtTick(ms, unit) {
+  const d = new Date(ms);
+  switch (unit) {
+    case "minute":
+    case "hour": return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    case "day": return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+    case "week": return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+    case "month": return `${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`;
+    case "year": return String(d.getFullYear());
+  }
+  return fmtDate(ms);
+}
+function pad2(n) { return String(n).padStart(2, "0"); }
+
+/* ============================================================
+ * Interaction: hover, click, zoom, pan
+ * ============================================================ */
+
+// Buckets are rebuilt every frame, so the hovered one is tracked by its
+// start time (stable across renders) rather than object identity.
+let hoverStart = null;
+
+function bucketAtX(x) {
+  const t = xToTime(x);
+  for (const b of drawnBuckets) {
+    if (t >= b.start && t < b.end) return b;
+  }
+  return null;
+}
+
+canvas.addEventListener("mousemove", (e) => {
+  if (dragging) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  const inPlot = x >= plot.x && x <= plot.x + plot.w;
+  const b = inPlot ? bucketAtX(x) : null;
+  const ns = b ? b.start : null;
+  if (ns !== hoverStart) { hoverStart = ns; render(); }
+
+  if (b && b.count > 0) {
+    tooltip.hidden = false;
+    tooltip.innerHTML =
+      `<div class="tt-count">${b.count.toLocaleString()} messages</div>` +
+      `<div class="tt-date">${bucketLabel(b)}</div>`;
+    tooltip.style.left = `${x}px`;
+    tooltip.style.top = `${y - 12}px`;
+  } else {
+    tooltip.hidden = true;
+  }
+});
+
+canvas.addEventListener("mouseleave", () => {
+  tooltip.hidden = true;
+  if (hoverStart !== null) { hoverStart = null; render(); }
+});
+
+function bucketLabel(b) {
+  const unit = currentUnit();
+  if (unit === "minute" || unit === "hour") return fmtDateTime(b.start);
+  if (unit === "year") return new Date(b.start).getFullYear().toString();
+  if (unit === "month") {
+    const d = new Date(b.start);
+    return `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  }
+  return fmtDate(b.start);
+}
+
+/* --- Click to open reader (suppressed if it was a drag) --- */
+let downX = 0, downT = 0, dragging = false, moved = 0;
+
+canvas.addEventListener("mousedown", (e) => {
+  const rect = canvas.getBoundingClientRect();
+  downX = e.clientX - rect.left;
+  downT = xToTime(downX);
+  dragging = true;
+  moved = 0;
+});
+
+window.addEventListener("mousemove", (e) => {
+  if (!dragging) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const dx = x - downX;
+  moved = Math.max(moved, Math.abs(dx));
+  // Pan: keep downT pinned under the cursor.
+  const span = state.view.end - state.view.start;
+  const dt = (dx / plot.w) * span;
+  let ns = state.view.start - dt;
+  let ne = state.view.end - dt;
+  ({ ns, ne } = clampView(ns, ne));
+  state.view.start = ns;
+  state.view.end = ne;
+  downX = x;
+  tooltip.hidden = true;
+  render();
+});
+
+window.addEventListener("mouseup", (e) => {
+  if (!dragging) return;
+  dragging = false;
+  if (moved < 4) {
+    // Treat as a click.
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    if (x >= plot.x && x <= plot.x + plot.w) openReaderAt(xToTime(x));
+  }
+});
+
+/* --- Wheel zoom centered on cursor --- */
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const pivot = xToTime(Math.max(plot.x, Math.min(plot.x + plot.w, x)));
+  const factor = e.deltaY > 0 ? 1.18 : 1 / 1.18;
+  zoomAround(pivot, factor);
+}, { passive: false });
+
+function zoomAround(pivot, factor) {
+  let ns = pivot - (pivot - state.view.start) * factor;
+  let ne = pivot + (state.view.end - pivot) * factor;
+  // Min span: 5 minutes. Max span: full extent + padding.
+  const MIN_SPAN = 5 * 60_000;
+  if (ne - ns < MIN_SPAN) {
+    const mid = (ns + ne) / 2;
+    ns = mid - MIN_SPAN / 2;
+    ne = mid + MIN_SPAN / 2;
+  }
+  ({ ns, ne } = clampView(ns, ne));
+  state.view.start = ns;
+  state.view.end = ne;
+  render();
+}
+
+function clampView(ns, ne) {
+  // Allow a little padding beyond the data on each side.
+  const pad = (state.full.end - state.full.start) * 0.02 || 86_400_000;
+  const lo = state.full.start - pad;
+  const hi = state.full.end + pad;
+  const span = ne - ns;
+  if (span >= hi - lo) { return { ns: lo, ne: hi }; }
+  if (ns < lo) { ns = lo; ne = lo + span; }
+  if (ne > hi) { ne = hi; ns = hi - span; }
+  return { ns, ne };
+}
+
+function fitAll() {
+  const pad = (state.full.end - state.full.start) * 0.02 || 86_400_000;
+  state.view.start = state.full.start - pad;
+  state.view.end = state.full.end + pad;
+}
+
+/* ============================================================
+ * Reader drawer with bidirectional infinite scroll
+ * ============================================================ */
+
+const reader = $("reader");
+const readerBody = $("readerBody");
+const CHUNK = 40;
+const r = { lo: 0, hi: 0, target: 0 };
+
+function openReaderAt(ts) {
+  if (state.messages.length === 0) return;
+  let idx = lowerBound(state.timestamps, ts);
+  if (idx >= state.messages.length) idx = state.messages.length - 1;
+  r.target = idx;
+  r.lo = Math.max(0, idx - CHUNK);
+  r.hi = Math.min(state.messages.length, idx + CHUNK);
+
+  reader.hidden = false;
+  reader.setAttribute("aria-hidden", "false");
+  $("readerTitle").textContent = state.title;
+  $("readerSub").textContent = `Around ${fmtDateTime(state.messages[idx].ts)}`;
+
+  renderReader();
+  const el = readerBody.querySelector(".msg.target");
+  if (el) el.scrollIntoView({ block: "center" });
+}
+
+function closeReader() {
+  reader.hidden = true;
+  reader.setAttribute("aria-hidden", "true");
+}
+
+$("readerClose").addEventListener("click", closeReader);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeReader();
+});
+
+function senderColorClass(sender) {
+  return sender === state.meName ? "me" : "them";
+}
+
+function renderReader() {
+  const frag = document.createDocumentFragment();
+  if (r.lo > 0) {
+    const top = document.createElement("div");
+    top.className = "loader";
+    top.textContent = "Scroll up for earlier messages…";
+    frag.appendChild(top);
+  } else {
+    const top = document.createElement("div");
+    top.className = "loader";
+    top.textContent = "— beginning of conversation —";
+    frag.appendChild(top);
+  }
+
+  let lastDay = null;
+  for (let i = r.lo; i < r.hi; i++) {
+    const m = state.messages[i];
+    const dayKey = floorTo(m.ts, "day");
+    if (dayKey !== lastDay) {
+      lastDay = dayKey;
+      const sep = document.createElement("div");
+      sep.className = "day-sep";
+      const span = document.createElement("span");
+      span.textContent = fmtDate(m.ts);
+      sep.appendChild(span);
+      frag.appendChild(sep);
+    }
+
+    const row = document.createElement("div");
+    row.className = `msg ${senderColorClass(m.sender)}${i === r.target ? " target" : ""}`;
+
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = `${m.sender} · ${fmtTime(m.ts)}`;
+    row.appendChild(meta);
+
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    bubble.textContent = m.text;
+    row.appendChild(bubble);
+
+    frag.appendChild(row);
+  }
+
+  if (r.hi < state.messages.length) {
+    const bot = document.createElement("div");
+    bot.className = "loader";
+    bot.textContent = "Scroll down for later messages…";
+    frag.appendChild(bot);
+  } else {
+    const bot = document.createElement("div");
+    bot.className = "loader";
+    bot.textContent = "— end of conversation —";
+    frag.appendChild(bot);
+  }
+
+  readerBody.replaceChildren(frag);
+}
+
+readerBody.addEventListener("scroll", () => {
+  const el = readerBody;
+  if (el.scrollTop < 80 && r.lo > 0) {
+    const prevH = el.scrollHeight;
+    r.lo = Math.max(0, r.lo - CHUNK);
+    renderReader();
+    el.scrollTop += el.scrollHeight - prevH; // preserve viewport
+  } else if (el.scrollTop + el.clientHeight > el.scrollHeight - 80 && r.hi < state.messages.length) {
+    r.hi = Math.min(state.messages.length, r.hi + CHUNK);
+    renderReader();
+  }
+});
+
+/* ============================================================
+ * Toolbar / file / dropzone wiring
+ * ============================================================ */
+
+$("granularity").addEventListener("change", (e) => {
+  state.granularity = e.target.value;
+  render();
+});
+$("zoomIn").addEventListener("click", () => {
+  zoomAround((state.view.start + state.view.end) / 2, 1 / 1.4);
+});
+$("zoomOut").addEventListener("click", () => {
+  zoomAround((state.view.start + state.view.end) / 2, 1.4);
+});
+$("resetZoom").addEventListener("click", () => { fitAll(); render(); });
+
+function readFile(file) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      loadData(JSON.parse(reader.result));
+    } catch (err) {
+      alert("Could not load file: " + err.message);
+    }
+  };
+  reader.onerror = () => alert("Failed to read file.");
+  reader.readAsText(file);
+}
+
+$("fileInput").addEventListener("change", (e) => {
+  if (e.target.files[0]) readFile(e.target.files[0]);
+});
+$("dzPick").addEventListener("click", () => $("fileInput").click());
+$("loadSample").addEventListener("click", () => loadData(generateSample()));
+$("dzSample").addEventListener("click", () => loadData(generateSample()));
+
+/* Drag & drop anywhere */
+const dz = $("dropzone");
+const dataLoaded = () => state.messages.length > 0;
+
+["dragenter", "dragover"].forEach((ev) =>
+  window.addEventListener(ev, (e) => {
+    e.preventDefault();
+    dz.classList.remove("hidden");
+    dz.classList.add("dragover");
+  })
+);
+window.addEventListener("dragleave", (e) => {
+  e.preventDefault();
+  // Only react when the cursor actually leaves the window.
+  if (e.relatedTarget === null) {
+    dz.classList.remove("dragover");
+    if (dataLoaded()) dz.classList.add("hidden");
+  }
+});
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dz.classList.remove("dragover");
+  const file = e.dataTransfer?.files?.[0];
+  if (file) readFile(file);
+  else if (dataLoaded()) dz.classList.add("hidden");
+});
+
+window.addEventListener("resize", () => { if (state.messages.length) render(); });

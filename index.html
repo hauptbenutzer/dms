@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DM Explorer — Timeline</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">◷</span>
+      <h1>DM Explorer</h1>
+    </div>
+
+    <div class="controls">
+      <label class="gran">
+        Granularity
+        <select id="granularity">
+          <option value="auto" selected>Auto</option>
+          <option value="year">Year</option>
+          <option value="month">Month</option>
+          <option value="week">Week</option>
+          <option value="day">Day</option>
+          <option value="hour">Hour</option>
+          <option value="minute">Minute</option>
+        </select>
+      </label>
+
+      <div class="zoom-buttons">
+        <button id="zoomOut" title="Zoom out">−</button>
+        <button id="zoomIn" title="Zoom in">+</button>
+        <button id="resetZoom" title="Fit all">Fit</button>
+      </div>
+
+      <div class="spacer"></div>
+
+      <button id="loadSample" class="ghost">Load sample data</button>
+      <label class="file-btn">
+        Open JSON
+        <input type="file" id="fileInput" accept=".json,application/json" hidden />
+      </label>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="timeline-wrap">
+      <div id="rangeLabel" class="range-label"></div>
+      <canvas id="timeline"></canvas>
+      <div id="tooltip" class="tooltip" hidden></div>
+      <div id="hint" class="hint">
+        Scroll to zoom · drag to pan · click a bar to read messages from that moment
+      </div>
+    </section>
+  </main>
+
+  <!-- Reader drawer -->
+  <aside id="reader" class="reader" hidden aria-hidden="true">
+    <div class="reader-head">
+      <div>
+        <div id="readerTitle" class="reader-title">Messages</div>
+        <div id="readerSub" class="reader-sub"></div>
+      </div>
+      <button id="readerClose" class="reader-close" title="Close">×</button>
+    </div>
+    <div id="readerBody" class="reader-body"></div>
+  </aside>
+
+  <!-- Empty / drop state -->
+  <div id="dropzone" class="dropzone">
+    <div class="dropzone-inner">
+      <div class="dz-icon">⤓</div>
+      <h2>Drop a DM export here</h2>
+      <p>A JSON file of messages, or <button id="dzPick" class="link">browse</button>.</p>
+      <p class="dz-or">— or —</p>
+      <button id="dzSample" class="primary">Explore sample data</button>
+      <details class="dz-format">
+        <summary>Expected format</summary>
+        <pre>{
+  "conversation": { "name": "Chat with Sam" },
+  "messages": [
+    { "timestamp": "2021-03-04T19:22:10Z",
+      "sender": "Sam",
+      "text": "hey, you up?" },
+    { "timestamp": 1614885730000,
+      "sender": "Me",
+      "text": "yeah what's up" }
+  ]
+}</pre>
+        <p class="dz-note">
+          Flexible: a bare array of messages also works, and the
+          loader accepts common field aliases
+          (<code>time/date/ts</code>, <code>from/author/sender_name</code>,
+          <code>content/message/body</code>). Timestamps may be ISO strings,
+          or epoch seconds/milliseconds.
+        </p>
+      </details>
+    </div>
+  </div>
+
+  <script src="core.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
